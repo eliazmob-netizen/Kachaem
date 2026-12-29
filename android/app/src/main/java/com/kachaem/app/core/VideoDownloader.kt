@@ -15,6 +15,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
+data class ProbeResult(
+    val title: String,
+    val streams: List<StreamOption>,
+    val errorMessage: String? = null
+)
+
 object VideoDownloader {
     @Volatile
     private var initialized = false
@@ -36,28 +42,107 @@ object VideoDownloader {
         }
     }
 
+    suspend fun updateEngine(context: Context): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            if (!ensureInit(context)) {
+                return@withContext Result.failure(IllegalStateException("Движок не инициализирован"))
+            }
+            val status = YoutubeDL.getInstance().updateYoutubeDL(
+                context.applicationContext,
+                YoutubeDL.UpdateChannel.STABLE
+            )
+            val msg = when (status) {
+                YoutubeDL.UpdateStatus.DONE -> "yt-dlp успешно обновлён"
+                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Уже установлена последняя версия yt-dlp"
+                else -> "Обновление завершено: $status"
+            }
+            Result.success(msg)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun friendlyError(raw: String): String {
+        val text = raw.trim()
+        if (text.isBlank()) return "Неизвестная ошибка загрузки."
+        if (text.contains("Connection refused", ignoreCase = true) || text.contains("Errno 111", ignoreCase = true)) {
+            return "Соединение отклонено (Errno 111). Проверьте, не включён ли нерабочий локальный прокси/Mihomo (:7890). Попробуйте отключить прокси в «Настройках» или проверить системный VPN."
+        }
+        if (text.contains("Name or service not known", ignoreCase = true) || text.contains("Temporary failure in name resolution", ignoreCase = true)) {
+            return "Не удалось разрешить адрес сайта (DNS). Проверьте интернет или VPN."
+        }
+        if (text.contains("timed out", ignoreCase = true)) {
+            return "Истекло время ожидания ответа от сервера. Повторите попытку или проверьте VPN/прокси."
+        }
+        if (text.contains("Sign in to confirm", ignoreCase = true) || text.contains("not a bot", ignoreCase = true)) {
+            return "YouTube требует подтверждение или смену IP. Смените сервер VPN или обновите yt-dlp в разделе «Проверка»."
+        }
+        if (text.contains("Failed to extract any player response", ignoreCase = true)) {
+            return "Не удалось получить данные видео. Нажмите «Обновить yt-dlp» в разделе «Проверка» и проверьте соединение/VPN."
+        }
+        if (text.contains("Video unavailable", ignoreCase = true) || text.contains("Private video", ignoreCase = true)) {
+            return "Видео недоступно, удалено или имеет ограниченный доступ."
+        }
+        val errLine = text.lineSequence().firstOrNull { it.trim().startsWith("ERROR:") }
+        return (errLine ?: text.lineSequence().lastOrNull { it.isNotBlank() } ?: text).take(260)
+    }
+
+    private fun applyNetworkFlags(req: YoutubeDLRequest, settings: AppSettings) {
+        req.addOption("--force-ipv4")
+        req.addOption("--socket-timeout", "20")
+        req.addOption("--retries", "3")
+        req.addOption("--extractor-retries", "2")
+        val proxy = MihomoManager.activeProxyUrl(settings)
+        if (proxy != null) {
+            req.addOption("--proxy", proxy)
+        } else {
+            // Explicitly bypass stale system/env HTTP_PROXY that causes [Errno 111] Connection refused
+            req.addOption("--proxy", "")
+        }
+    }
+
+    private fun splitCustomArgs(raw: String): List<String> {
+        val out = mutableListOf<String>()
+        val matcher = Regex("\"([^\"]*)\"|'([^']*)'|(\\S+)").findAll(raw.trim())
+        for (m in matcher) {
+            val tok = m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }
+            if (tok.isNotBlank()) out.add(tok)
+        }
+        return out
+    }
+
     suspend fun probeUrl(
         context: Context,
         url: String,
         settings: AppSettings
-    ): Pair<String, List<StreamOption>> = withContext(Dispatchers.IO) {
+    ): ProbeResult = withContext(Dispatchers.IO) {
         if (!ensureInit(context)) {
-            return@withContext Pair(url, emptyList())
+            return@withContext ProbeResult(url, emptyList(), "Движок yt-dlp/ffmpeg не инициализирован")
         }
         val req = YoutubeDLRequest(url).apply {
             addOption("--dump-single-json")
             addOption("--no-playlist")
-            addOption("--socket-timeout", "15")
-            MihomoManager.activeProxyUrl(settings)?.let { addOption("--proxy", it) }
+            applyNetworkFlags(this, settings)
         }
-        val resp = runCatching { YoutubeDL.getInstance().execute(req) }.getOrNull()
-            ?: return@withContext Pair(url, emptyList())
+        val resp = try {
+            YoutubeDL.getInstance().execute(req)
+        } catch (e: Exception) {
+            return@withContext ProbeResult(
+                url,
+                emptyList(),
+                friendlyError(e.message ?: "Ошибка чтения потоков")
+            )
+        }
 
         val json = runCatching { JSONObject(resp.out) }.getOrNull()
-            ?: return@withContext Pair(url, emptyList())
+            ?: return@withContext ProbeResult(
+                url,
+                emptyList(),
+                friendlyError(resp.err.ifBlank { resp.out })
+            )
 
-        val title = json.optString("title", url)
-        val formats = json.optJSONArray("formats") ?: return@withContext Pair(title, emptyList())
+        val title = json.optString("title", url).ifBlank { url }
+        val formats = json.optJSONArray("formats") ?: return@withContext ProbeResult(title, emptyList())
         val out = mutableListOf<StreamOption>()
         for (i in formats.length() - 1 downTo 0) {
             val f = formats.getJSONObject(i)
@@ -71,11 +156,12 @@ object VideoDownloader {
             val mb = bytes / (1024.0 * 1024.0)
             if (id.isBlank() || (vc == "none" && ac == "none")) continue
             val res = if (h > 0) "${h}p" else "Аудио"
-            val label = "$res${if (fps > 0) " ${fps}fps" else ""} · $ext · ${if (mb > 0.1) String.format("%.1f МБ", mb) else "—"}"
+            val codecShort = if (h > 0) vc.substringBefore('.').take(6) else ac.substringBefore('.').take(6)
+            val label = "$res${if (fps > 0) " ${fps}fps" else ""} · $ext ($codecShort) · ${if (mb > 0.1) String.format("%.1f МБ", mb) else "—"}"
             out.add(StreamOption(id, label, res, fps, vc, ac, ext, mb))
             if (out.size >= 40) break
         }
-        Pair(title, out)
+        ProbeResult(title, out)
     }
 
     suspend fun download(
@@ -96,16 +182,21 @@ object VideoDownloader {
                 addOption("--no-playlist")
                 addOption("-N", settings.fragments.toString())
                 addOption("-o", "${saveDir.absolutePath}/%(title).120s.%(ext)s")
-
-                MihomoManager.activeProxyUrl(settings)?.let { addOption("--proxy", it) }
+                applyNetworkFlags(this, settings)
 
                 if (profile.audioOnly) {
-                    val fmt = if (task.audioCodec != AudioCodec.AUTO.id) task.audioCodec else "mp3"
+                    val fmt = when {
+                        task.audioCodec != AudioCodec.AUTO.id -> task.audioCodec
+                        profile.audioFormat.isNotBlank() -> profile.audioFormat
+                        else -> "mp3"
+                    }
                     addOption("-f", "bestaudio/best")
                     addOption("-x")
                     addOption("--audio-format", fmt)
                     if (task.audioBitrate > 0) {
                         addOption("--audio-quality", "${task.audioBitrate}K")
+                    } else if (profile.audioBitrate > 0) {
+                        addOption("--audio-quality", "${profile.audioBitrate}K")
                     }
                 } else {
                     if (task.selectedFormatId.isNotBlank()) {
@@ -113,7 +204,14 @@ object VideoDownloader {
                     } else {
                         val hFilter = if (profile.targetHeight > 0) "[height<=${profile.targetHeight}]" else ""
                         val fpsFilter = if (profile.maxFps > 0) "[fps<=${profile.maxFps + 1}]" else ""
-                        addOption("-f", "bv*$hFilter$fpsFilter+ba/b$hFilter/best")
+                        if (profile.requireH264) {
+                            addOption(
+                                "-f",
+                                "bv*$hFilter$fpsFilter[vcodec^=avc1][dynamic_range!=HDR10]+ba[ext=m4a]/bv*$hFilter$fpsFilter+ba/b$hFilter/best"
+                            )
+                        } else {
+                            addOption("-f", "bv*$hFilter$fpsFilter+ba/b$hFilter/best")
+                        }
                     }
 
                     val cont = task.container.ifBlank { profile.container }.lowercase()
@@ -126,7 +224,8 @@ object VideoDownloader {
 
                     // 3-mode video/audio encoding synced with Windows & CLI
                     val mode = VideoMode.fromId(task.videoMode)
-                    val aCodec = AudioCodec.fromId(task.audioCodec)
+                    val aCodec = AudioCodec.fromId(task.audioCodec.ifBlank { profile.audioCodec })
+                    val effAudioBr = if (task.audioBitrate > 0) task.audioBitrate else profile.audioBitrate
                     val aCodecArg = when (aCodec) {
                         AudioCodec.AAC -> "-c:a aac -ac 2 -ar 48000"
                         AudioCodec.AC3 -> "-c:a ac3 -ac 2 -ar 48000"
@@ -134,21 +233,26 @@ object VideoDownloader {
                         AudioCodec.OPUS -> "-c:a libopus"
                         AudioCodec.AUTO -> "-c:a copy"
                     }
-                    val aBrArg = if (aCodec != AudioCodec.AUTO && task.audioBitrate > 0) " -b:a ${task.audioBitrate}k" else ""
+                    val aBrArg = if (aCodec != AudioCodec.AUTO && effAudioBr > 0) " -b:a ${effAudioBr}k" else ""
 
-                    when (mode) {
-                        VideoMode.COPY_ALL -> {
-                            if (aCodec != AudioCodec.AUTO) {
-                                addOption("--postprocessor-args", "ffmpeg:-c:v copy $aCodecArg$aBrArg")
-                            }
-                        }
-                        VideoMode.COPY_VIDEO_REENCODE_AUDIO -> {
-                            addOption("--postprocessor-args", "ffmpeg:-c:v copy $aCodecArg$aBrArg")
-                        }
-                        VideoMode.REENCODE_VIDEO -> {
-                            val vArgs = "-c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p"
+                    val shouldReencodeVideo = mode == VideoMode.REENCODE_VIDEO || profile.convertPolicy == "always"
+                    when {
+                        shouldReencodeVideo -> {
+                            val preset = profile.cpuPreset.ifBlank { "veryfast" }
+                            val brCap = if (profile.maxBitrateKbps > 0) {
+                                " -maxrate ${profile.maxBitrateKbps}k -bufsize ${profile.maxBitrateKbps * 2}k"
+                            } else ""
+                            val vArgs = "-c:v libx264 -preset $preset -crf 23 -pix_fmt yuv420p$brCap"
                             addOption("--postprocessor-args", "ffmpeg:$vArgs $aCodecArg$aBrArg")
                         }
+                        mode == VideoMode.COPY_VIDEO_REENCODE_AUDIO || aCodec != AudioCodec.AUTO -> {
+                            addOption("--postprocessor-args", "ffmpeg:-c:v copy $aCodecArg$aBrArg")
+                        }
+                    }
+
+                    if (profile.maxFileGb > 0.0 && profile.strictMaxSize) {
+                        val mb = (profile.maxFileGb * 1024).toInt().coerceAtLeast(1)
+                        addOption("--max-filesize", "${mb}M")
                     }
                 }
 
@@ -163,6 +267,13 @@ object VideoDownloader {
                     addOption("--sponsorblock-remove", "all")
                 } else if (settings.sponsorBlockMode == "mark") {
                     addOption("--sponsorblock-mark", "all")
+                }
+
+                val extra = listOf(settings.customArgs, profile.customArgs)
+                    .joinToString(" ") { it.trim() }
+                    .trim()
+                if (extra.isNotEmpty()) {
+                    splitCustomArgs(extra).forEach { addOption(it) }
                 }
             }
 

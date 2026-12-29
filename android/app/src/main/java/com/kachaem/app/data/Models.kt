@@ -1,10 +1,10 @@
 package com.kachaem.app.data
 
 object AppVersions {
-    const val PLATFORM_VERSION = "2026.2"
-    const val ANDROID_VERSION = "1.1"
-    const val WINDOWS_VERSION = "2.3"
-    const val CLI_VERSION = "v3.29"
+    const val PLATFORM_VERSION = "2026.3"
+    const val ANDROID_VERSION = "1.2"
+    const val WINDOWS_VERSION = "2.4"
+    const val CLI_VERSION = "v3.30"
 }
 
 enum class AudioCodec(val id: String, val label: String) {
@@ -28,10 +28,10 @@ enum class AudioCodec(val id: String, val label: String) {
     }
 }
 
-enum class VideoMode(val id: String, val label: String) {
-    COPY_ALL("copy_all", "Без перекодирования (копия)"),
-    COPY_VIDEO_REENCODE_AUDIO("copy_video_reencode_audio", "Видео копия + перекод аудио"),
-    REENCODE_VIDEO("reencode_video", "Перекодировать видео и аудио");
+enum class VideoMode(val id: String, val label: String, val shortLabel: String) {
+    COPY_ALL("copy_all", "Без перекодирования (копия)", "Копия"),
+    COPY_VIDEO_REENCODE_AUDIO("copy_video_reencode_audio", "Видео копия + перекод аудио", "Видео копия + аудио"),
+    REENCODE_VIDEO("reencode_video", "Перекодировать видео и аудио", "Перекод всего");
 
     companion object {
         fun fromId(id: String?): VideoMode =
@@ -57,12 +57,21 @@ data class ProfileItem(
     val builtIn: Boolean = true,
     val targetHeight: Int = 1080,
     val maxFps: Int = 30,
+    val requireH264: Boolean = false,
     val container: String = "mkv",
-    val convertPolicy: String = "if_needed",
+    val convertPolicy: String = "if_needed", // never, if_needed, always
+    val tvMode: Boolean = false,
+    val encoderMode: String = "auto", // auto, cpu, nvenc, amf, qsv
+    val cpuPreset: String = "veryfast", // ultrafast..slow
+    val segFormat: String = "ts", // none, ts, mp4
+    val maxBitrateKbps: Int = 0,
+    val strictMaxSize: Boolean = false,
     val audioOnly: Boolean = false,
+    val audioFormat: String = "mp3", // mp3, m4a, opus
     val audioCodec: String = "auto",
     val audioBitrate: Int = 0,
     val maxFileGb: Double = 0.0,
+    val customArgs: String = "",
     val notes: String = ""
 )
 
@@ -90,6 +99,8 @@ val BUILT_IN_PROFILES = listOf(
         name = "Telegram 1080p 30fps (MP4)",
         targetHeight = 1080,
         maxFps = 30,
+        requireH264 = true,
+        tvMode = true,
         container = "mp4",
         convertPolicy = "if_needed",
         notes = "MP4 H.264 1080p 30fps для быстрой отправки."
@@ -99,9 +110,16 @@ val BUILT_IN_PROFILES = listOf(
         name = "Мой ТВ (PS50C490 — MKV)",
         targetHeight = 1080,
         maxFps = 30,
+        requireH264 = true,
+        tvMode = true,
+        encoderMode = "cpu",
+        cpuPreset = "veryfast",
+        segFormat = "mp4",
         container = "mkv",
         convertPolicy = "if_needed",
+        maxBitrateKbps = 3800,
         maxFileGb = 3.9,
+        strictMaxSize = true,
         notes = "MKV, H.264 High@L4.0, 1080p 30fps, до 3.9 ГБ."
     ),
     ProfileItem(
@@ -109,6 +127,8 @@ val BUILT_IN_PROFILES = listOf(
         name = "Универсальный ТВ / ПК (MP4)",
         targetHeight = 1080,
         maxFps = 30,
+        requireH264 = true,
+        tvMode = true,
         container = "mp4",
         convertPolicy = "if_needed",
         notes = "MP4 с -movie_timescale 1000."
@@ -121,6 +141,7 @@ val BUILT_IN_PROFILES = listOf(
         container = "mp3",
         convertPolicy = "never",
         audioOnly = true,
+        audioFormat = "mp3",
         audioCodec = "mp3",
         audioBitrate = 192,
         notes = "Извлекает аудиодорожку с метаданными."
@@ -208,5 +229,5 @@ data class SelfCheckItem(
     val severity: CheckSeverity,
     val detail: String,
     val fixInstruction: String,
-    val fixAction: String = "" // notif, battery, storage, mihomo_cookies, rescan
+    val fixAction: String = "" // notif, battery, storage, mihomo_cookies, proxy_off, rescan
 )

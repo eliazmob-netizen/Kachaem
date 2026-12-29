@@ -2,13 +2,17 @@ package com.kachaem.app
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +26,7 @@ import com.kachaem.app.core.TorrentEngine
 import com.kachaem.app.core.VideoDownloader
 import com.kachaem.app.data.AppSettings
 import com.kachaem.app.data.DownloadTask
+import com.kachaem.app.data.ProfileItem
 import com.kachaem.app.data.SettingsRepository
 import com.kachaem.app.data.TaskKind
 import com.kachaem.app.data.TaskStatus
@@ -31,7 +36,9 @@ import com.kachaem.app.ui.IncomingPayload
 import com.kachaem.app.ui.KachaemTheme
 import com.kachaem.app.ui.MainScreen
 import com.kachaem.app.ui.ShareSheetDialog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -44,6 +51,10 @@ class MainActivity : ComponentActivity() {
     ) { /* re-check happens in UI */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.WHITE, Color.WHITE),
+            navigationBarStyle = SystemBarStyle.light(Color.WHITE, Color.WHITE)
+        )
         super.onCreate(savedInstanceState)
         repo = SettingsRepository(this)
         QueueStore.init(this)
@@ -66,21 +77,44 @@ class MainActivity : ComponentActivity() {
                             hwInfo,
                             VideoDownloader.isReady,
                             TorrentEngine.isReady,
-                            mihomoState.running
+                            mihomoState.running,
+                            proxyReachable = false
                         )
                     )
                 }
+                var engineUpdateStatus by remember { mutableStateOf("") }
+                var isUpdatingEngine by remember { mutableStateOf(false) }
 
                 fun refreshDiagnostics(s: AppSettings = settings) {
-                    hwInfo = HardwareInspector.inspect(this)
-                    checks = SelfCheckManager.runChecks(
-                        this,
-                        s,
-                        hwInfo,
-                        VideoDownloader.isReady,
-                        TorrentEngine.isReady,
-                        mihomoState.running
-                    )
+                    lifecycleScope.launch {
+                        val reachable = withContext(Dispatchers.IO) {
+                            MihomoManager.checkLocalProxyReachable(s)
+                        }
+                        hwInfo = HardwareInspector.inspect(this@MainActivity)
+                        checks = SelfCheckManager.runChecks(
+                            this@MainActivity,
+                            s,
+                            hwInfo,
+                            VideoDownloader.isReady,
+                            TorrentEngine.isReady,
+                            MihomoManager.state.value.running,
+                            proxyReachable = reachable
+                        )
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    refreshDiagnostics(settings)
+                }
+
+                fun disableProxy() {
+                    val next = settings.copy(proxyMode = "", proxyUrl = "")
+                    settings = next
+                    repo.saveSettings(next)
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        MihomoManager.ensureRunningForQueue(next)
+                    }
+                    refreshDiagnostics(next)
                 }
 
                 MainScreen(
@@ -90,9 +124,15 @@ class MainActivity : ComponentActivity() {
                     hwInfo = hwInfo,
                     checks = checks,
                     mihomoState = mihomoState,
+                    engineUpdateStatus = engineUpdateStatus,
+                    isUpdatingEngine = isUpdatingEngine,
                     onAddLink = { link -> inspectIncoming(link, settings) },
                     onStartStaged = {
                         QueueStore.startAllStaged()
+                        DownloadForegroundService.triggerQueue(this)
+                    },
+                    onRetryTask = { id ->
+                        QueueStore.retryTask(id)
                         DownloadForegroundService.triggerQueue(this)
                     },
                     onRemoveTask = { id ->
@@ -100,8 +140,27 @@ class MainActivity : ComponentActivity() {
                         TorrentEngine.cancel(id)
                         QueueStore.removeTask(id)
                     },
+                    onDisableProxy = { disableProxy() },
                     onSelectProfile = { id ->
                         val next = settings.copy(activeProfile = id)
+                        settings = next
+                        repo.saveSettings(next)
+                    },
+                    onSaveProfile = { saved: ProfileItem ->
+                        val existingIdx = settings.customProfiles.indexOfFirst { it.id == saved.id }
+                        val nextList = if (existingIdx >= 0) {
+                            settings.customProfiles.toMutableList().apply { set(existingIdx, saved) }
+                        } else {
+                            settings.customProfiles + saved
+                        }
+                        val next = settings.copy(customProfiles = nextList, activeProfile = saved.id)
+                        settings = next
+                        repo.saveSettings(next)
+                    },
+                    onDeleteProfile = { id ->
+                        val nextList = settings.customProfiles.filterNot { it.id == id }
+                        val nextActive = if (settings.activeProfile == id) "yt_phone" else settings.activeProfile
+                        val next = settings.copy(customProfiles = nextList, activeProfile = nextActive)
                         settings = next
                         repo.saveSettings(next)
                     },
@@ -112,8 +171,12 @@ class MainActivity : ComponentActivity() {
                         refreshDiagnostics(safe)
                     },
                     onToggleMihomo = {
-                        MihomoManager.toggleManual(settings)
-                        refreshDiagnostics()
+                        lifecycleScope.launch {
+                            withContext(Dispatchers.IO) {
+                                MihomoManager.toggleManual(settings)
+                            }
+                            refreshDiagnostics()
+                        }
                     },
                     onApplyHwTune = {
                         val tuned = settings.copy(
@@ -128,6 +191,18 @@ class MainActivity : ComponentActivity() {
                         VideoDownloader.ensureInit(this)
                         TorrentEngine.ensureStarted()
                         refreshDiagnostics()
+                    },
+                    onUpdateEngine = {
+                        if (!isUpdatingEngine) {
+                            isUpdatingEngine = true
+                            engineUpdateStatus = "Проверяю обновление yt-dlp..."
+                            lifecycleScope.launch {
+                                val res = VideoDownloader.updateEngine(this@MainActivity)
+                                engineUpdateStatus = res.getOrElse { "Ошибка обновления: ${it.message ?: "неизвестно"}" }
+                                isUpdatingEngine = false
+                                refreshDiagnostics()
+                            }
+                        }
                     },
                     onFixCheck = { action ->
                         when (action) {
@@ -150,6 +225,7 @@ class MainActivity : ComponentActivity() {
                                 settings = fixed
                                 repo.saveSettings(fixed)
                             }
+                            "proxy_off" -> disableProxy()
                             else -> {
                                 VideoDownloader.ensureInit(this)
                                 TorrentEngine.ensureStarted()
@@ -272,13 +348,14 @@ class MainActivity : ComponentActivity() {
                     torrentFiles = files
                 )
             } else {
-                val (title, streams) = VideoDownloader.probeUrl(this@MainActivity, source, settings)
+                val probe = VideoDownloader.probeUrl(this@MainActivity, source, settings)
                 pendingShare.value = IncomingPayload(
                     source = source,
                     kind = TaskKind.VIDEO,
                     loading = false,
-                    title = title,
-                    streams = streams
+                    title = probe.title,
+                    streams = probe.streams,
+                    errorMessage = probe.errorMessage
                 )
             }
         }

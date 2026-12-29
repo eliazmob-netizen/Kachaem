@@ -68,6 +68,21 @@ object QueueStore {
         persist()
     }
 
+    fun retryTask(id: String) {
+        _tasks.value = _tasks.value.map {
+            if (it.id == id) {
+                it.copy(
+                    status = TaskStatus.PENDING,
+                    progress = 0,
+                    speedText = "",
+                    stageText = "В очереди",
+                    errorText = ""
+                )
+            } else it
+        }
+        persist()
+    }
+
     private fun persist() {
         repo?.saveQueue(_tasks.value)
     }

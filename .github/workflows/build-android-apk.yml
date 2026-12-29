@@ -44,12 +44,12 @@ jobs:
       - name: Prepare APK
         id: apk
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk kachaem-android-v1.1.apk
-          SIZE="$(ls -lh kachaem-android-v1.1.apk | awk '{print $5}')"
+          cp android/app/build/outputs/apk/debug/app-debug.apk kachaem-android-v1.2.apk
+          SIZE="$(ls -lh kachaem-android-v1.2.apk | awk '{print $5}')"
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            TAG="android-v1.1"
+            TAG="android-v1.2"
           fi
           echo "size=$SIZE" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -59,16 +59,16 @@ jobs:
         with:
           tag_name: ${{ steps.apk.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "Качаем Android v1.1 (сборка #${{ github.run_number }})"
+          name: "Качаем Android v1.2 (сборка #${{ github.run_number }})"
           body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}). Прямое скачивание без лимита Actions Artifacts."
-          files: kachaem-android-v1.1.apk
+          files: kachaem-android-v1.2.apk
           overwrite_files: true
           make_latest: 'true'
 
       - name: Write APK download link to summary
         run: |
-          echo "### Готовый APK: Качаем Android v1.1" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Готовый APK: Качаем Android v1.2" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Размер:** ${{ steps.apk.outputs.size }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Скачать APK:** https://github.com/${{ github.repository }}/releases/download/${{ steps.apk.outputs.tag }}/kachaem-android-v1.1.apk" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Скачать APK:** https://github.com/${{ github.repository }}/releases/download/${{ steps.apk.outputs.tag }}/kachaem-android-v1.2.apk" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Страница релиза:** https://github.com/${{ github.repository }}/releases/tag/${{ steps.apk.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
 

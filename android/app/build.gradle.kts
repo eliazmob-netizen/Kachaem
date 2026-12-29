@@ -12,8 +12,8 @@ android {
         applicationId = "com.kachaem.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -73,9 +73,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
-    // Video downloader engine (yt-dlp + ffmpeg bundled for Android)
-    implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.2")
+    // Video downloader engine (yt-dlp + ffmpeg + QuickJS bundled for Android)
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
 
     // Torrent engine (Android ONLY: magnet + .torrent + selective file download)
     implementation("org.libtorrent4j:libtorrent4j:2.1.0-35")

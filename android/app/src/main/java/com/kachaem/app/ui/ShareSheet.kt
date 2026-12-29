@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,13 +14,18 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -38,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.kachaem.app.data.AudioCodec
 import com.kachaem.app.data.ProfileItem
 import com.kachaem.app.data.StreamOption
@@ -51,7 +58,8 @@ data class IncomingPayload(
     val loading: Boolean = true,
     val title: String = "Анализ ссылки...",
     val streams: List<StreamOption> = emptyList(),
-    val torrentFiles: List<TorrentFileItem> = emptyList()
+    val torrentFiles: List<TorrentFileItem> = emptyList(),
+    val errorMessage: String? = null
 )
 
 @Composable
@@ -74,7 +82,11 @@ fun ShareSheetDialog(
     var profileId by remember { mutableStateOf(initialProfileId) }
     val activeProfile = profiles.firstOrNull { it.id == profileId } ?: profiles.first()
     var container by remember(profileId) { mutableStateOf(activeProfile.container) }
-    var videoMode by remember { mutableStateOf(VideoMode.COPY_ALL) }
+    var videoMode by remember(profileId) {
+        mutableStateOf(
+            if (activeProfile.convertPolicy == "always") VideoMode.REENCODE_VIDEO else VideoMode.COPY_ALL
+        )
+    }
     var audioCodec by remember(profileId) { mutableStateOf(AudioCodec.fromId(activeProfile.audioCodec)) }
     var audioBitrate by remember(profileId) { mutableStateOf(activeProfile.audioBitrate) }
     var selectedStreamId by remember { mutableStateOf("") }
@@ -85,12 +97,17 @@ fun ShareSheetDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = Color.White,
             tonalElevation = 4.dp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
                 Text(
@@ -104,152 +121,200 @@ fun ShareSheetDialog(
                     text = payload.title,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
+                    color = Color(0xFF0F172A),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(10.dp))
 
-                if (payload.loading) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(strokeWidth = 2.5.dp)
-                        Spacer(Modifier.padding(6.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (payload.loading) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 2.5.dp)
+                            Spacer(Modifier.padding(6.dp))
+                            Text(
+                                if (payload.kind == TaskKind.TORRENT) "Читаю список файлов торрента..." else "Получаю доступные потоки...",
+                                fontSize = 13.sp,
+                                color = Color(0xFF475569)
+                            )
+                        }
+                    } else if (payload.kind == TaskKind.TORRENT) {
                         Text(
-                            if (payload.kind == TaskKind.TORRENT) "Читаю список файлов торрента..." else "Получаю доступные потоки...",
-                            fontSize = 13.sp,
+                            "Выберите файлы для загрузки (${fileChecked.values.count { it }}/${payload.torrentFiles.size}):",
+                            fontSize = 12.sp,
                             color = Color(0xFF475569)
                         )
-                    }
-                } else if (payload.kind == TaskKind.TORRENT) {
-                    Text(
-                        "Выберите файлы для загрузки (${fileChecked.values.count { it }}/${payload.torrentFiles.size}):",
-                        fontSize = 12.sp,
-                        color = Color(0xFF475569)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 220.dp)
-                            .background(Color(0xFFF8FAFC), RoundedCornerShape(10.dp))
-                            .padding(6.dp)
-                    ) {
-                        items(payload.torrentFiles) { f ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { fileChecked[f.index] = !(fileChecked[f.index] ?: true) }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = fileChecked[f.index] ?: true,
-                                    onCheckedChange = { fileChecked[f.index] = it }
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(f.path, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    if (f.sizeBytes > 0L) {
-                                        Text(
-                                            String.format("%.1f МБ", f.sizeBytes / (1024.0 * 1024.0)),
-                                            fontSize = 11.sp,
-                                            color = Color(0xFF64748B)
-                                        )
+                        Spacer(Modifier.height(6.dp))
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
+                                .background(Color(0xFFF8FAFC), RoundedCornerShape(10.dp))
+                                .padding(6.dp)
+                        ) {
+                            items(payload.torrentFiles) { f ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { fileChecked[f.index] = !(fileChecked[f.index] ?: true) }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = fileChecked[f.index] ?: true,
+                                        onCheckedChange = { fileChecked[f.index] = it }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(f.path, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        if (f.sizeBytes > 0L) {
+                                            Text(
+                                                String.format("%.1f МБ", f.sizeBytes / (1024.0 * 1024.0)),
+                                                fontSize = 11.sp,
+                                                color = Color(0xFF64748B)
+                                            )
+                                        }
                                     }
                                 }
+                                HorizontalDivider(color = Color(0xFFE2E8F0))
                             }
-                            HorizontalDivider(color = Color(0xFFE2E8F0))
                         }
-                    }
-                } else {
-                    CompactDropdown(
-                        label = "Профиль",
-                        current = activeProfile.name,
-                        options = profiles.map { it.id to it.name },
-                        onSelect = { profileId = it }
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            CompactDropdown(
-                                label = "Контейнер",
-                                current = container.uppercase(),
-                                options = listOf("mkv" to "MKV", "mp4" to "MP4", "mp3" to "MP3"),
-                                onSelect = { container = it }
-                            )
-                        }
-                        Box(modifier = Modifier.weight(1f)) {
-                            CompactDropdown(
-                                label = "Аудиокодек",
-                                current = audioCodec.id.uppercase(),
-                                options = AudioCodec.entries.map { it.id to it.label },
-                                onSelect = {
-                                    audioCodec = AudioCodec.fromId(it)
-                                    audioBitrate = 0
+                    } else {
+                        if (!payload.errorMessage.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFFFEF2F2), RoundedCornerShape(10.dp))
+                                    .padding(10.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "Не удалось прочитать потоки",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFDC2626)
+                                    )
+                                    Text(
+                                        payload.errorMessage,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF7F1D1D)
+                                    )
                                 }
-                            )
+                            }
+                            Spacer(Modifier.height(10.dp))
                         }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            val brOpts = audioCodec.bitrates().map { it to if (it == 0) "Авто" else "$it кбит/с" }
-                            CompactDropdown(
-                                label = "Битрейт аудио",
-                                current = if (audioBitrate == 0) "Авто" else "$audioBitrate кбит/с",
-                                options = brOpts.map { it.first.toString() to it.second },
-                                onSelect = { audioBitrate = it.toIntOrNull() ?: 0 }
-                            )
-                        }
-                        Box(modifier = Modifier.weight(1f)) {
-                            CompactDropdown(
-                                label = "Режим",
-                                current = videoMode.label,
-                                options = VideoMode.entries.map { it.id to it.label },
-                                onSelect = { videoMode = VideoMode.fromId(it) }
-                            )
-                        }
-                    }
-                    if (payload.streams.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        val curLabel = payload.streams.firstOrNull { it.formatId == selectedStreamId }?.label ?: "Авто по профилю"
+
                         CompactDropdown(
-                            label = "Поток",
-                            current = curLabel,
-                            options = listOf("" to "Авто по профилю") + payload.streams.map { it.formatId to it.label },
-                            onSelect = { selectedStreamId = it }
+                            label = "Профиль",
+                            current = activeProfile.name,
+                            options = profiles.map { it.id to it.name },
+                            onSelect = { profileId = it }
                         )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                CompactDropdown(
+                                    label = "Контейнер",
+                                    current = container.uppercase(),
+                                    options = listOf("mkv" to "MKV", "mp4" to "MP4", "mp3" to "MP3", "m4a" to "M4A"),
+                                    onSelect = { container = it }
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                CompactDropdown(
+                                    label = "Аудиокодек",
+                                    current = audioCodec.id.uppercase(),
+                                    options = AudioCodec.entries.map { it.id to it.label },
+                                    onSelect = {
+                                        audioCodec = AudioCodec.fromId(it)
+                                        audioBitrate = 0
+                                    }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                val brOpts = audioCodec.bitrates().map { it to if (it == 0) "Авто" else "$it кбит/с" }
+                                CompactDropdown(
+                                    label = "Битрейт аудио",
+                                    current = if (audioBitrate == 0) "Авто" else "$audioBitrate кбит/с",
+                                    options = brOpts.map { it.first.toString() to it.second },
+                                    onSelect = { audioBitrate = it.toIntOrNull() ?: 0 }
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                CompactDropdown(
+                                    label = "Режим обработки",
+                                    current = videoMode.shortLabel,
+                                    options = VideoMode.entries.map { it.id to it.label },
+                                    onSelect = { videoMode = VideoMode.fromId(it) }
+                                )
+                            }
+                        }
+                        if (payload.streams.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            val curLabel = payload.streams.firstOrNull { it.formatId == selectedStreamId }?.label ?: "Авто по профилю"
+                            CompactDropdown(
+                                label = "Поток (${payload.streams.size})",
+                                current = curLabel,
+                                options = listOf("" to "Авто по профилю") + payload.streams.map { it.formatId to it.label },
+                                onSelect = { selectedStreamId = it }
+                            )
+                        }
                     }
                 }
 
                 Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = {
+                        val selFiles = fileChecked.filter { it.value }.keys.sorted()
+                        onConfirm(profileId, container, videoMode.id, audioCodec.id, audioBitrate, selectedStreamId, selFiles, true)
+                    },
+                    enabled = !payload.loading,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (payload.kind == TaskKind.TORRENT) "Скачать торрент" else "Скачать сейчас",
+                        maxLines = 1,
+                        softWrap = false,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
-                    ) { Text("Отмена") }
+                    ) {
+                        Text("Отмена", maxLines = 1, softWrap = false)
+                    }
 
                     if (payload.kind == TaskKind.VIDEO) {
                         OutlinedButton(
                             onClick = {
                                 onConfirm(profileId, container, videoMode.id, audioCodec.id, audioBitrate, selectedStreamId, emptyList(), false)
                             },
+                            enabled = !payload.loading,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1f)
-                        ) { Text("В пакет") }
+                        ) {
+                            Text("В пакет", maxLines = 1, softWrap = false)
+                        }
                     }
-
-                    Button(
-                        onClick = {
-                            val selFiles = fileChecked.filter { it.value }.keys.sorted()
-                            onConfirm(profileId, container, videoMode.id, audioCodec.id, audioBitrate, selectedStreamId, selFiles, true)
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Качать") }
                 }
             }
         }
@@ -265,7 +330,7 @@ private fun CompactDropdown(
 ) {
     var expanded by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(label, fontSize = 11.sp, color = Color(0xFF64748B))
+        Text(label, fontSize = 11.sp, color = Color(0xFF64748B), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(2.dp))
         Box(
             modifier = Modifier
@@ -274,7 +339,14 @@ private fun CompactDropdown(
                 .clickable { expanded = true }
                 .padding(horizontal = 10.dp, vertical = 9.dp)
         ) {
-            Text(current, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(current, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = Color(0xFF64748B))
+            }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 options.forEach { (value, text) ->
                     DropdownMenuItem(

@@ -19,6 +19,7 @@ class SettingsRepository(private val context: Context) {
             if (cpArr != null) {
                 for (i in 0 until cpArr.length()) {
                     val p = cpArr.getJSONObject(i)
+                    val maxFileGb = p.optDouble("MaxFileGB", 0.0)
                     customList.add(
                         ProfileItem(
                             id = p.optString("Id", "custom_$i"),
@@ -26,12 +27,21 @@ class SettingsRepository(private val context: Context) {
                             builtIn = false,
                             targetHeight = p.optInt("TargetHeight", 1080),
                             maxFps = p.optInt("MaxFps", 30),
+                            requireH264 = p.optBoolean("RequireH264", false),
                             container = p.optString("OutputContainer", "mkv"),
                             convertPolicy = p.optString("ConvertPolicy", "if_needed"),
+                            tvMode = p.optBoolean("TvMode", false),
+                            encoderMode = p.optString("EncoderMode", "auto"),
+                            cpuPreset = p.optString("CpuPreset", "veryfast"),
+                            segFormat = p.optString("SegFormat", "ts"),
+                            maxBitrateKbps = p.optInt("MaxBitrateKbps", 0),
+                            strictMaxSize = p.optBoolean("StrictMaxSize", maxFileGb > 0.0),
                             audioOnly = p.optBoolean("AudioOnly", false),
+                            audioFormat = p.optString("AudioFormat", "mp3"),
                             audioCodec = p.optString("AudioCodec", "auto"),
                             audioBitrate = p.optInt("AudioBitrate", 0),
-                            maxFileGb = p.optDouble("MaxFileGB", 0.0),
+                            maxFileGb = maxFileGb,
+                            customArgs = p.optString("CustomArgs", ""),
                             notes = p.optString("Notes", "")
                         )
                     )
@@ -72,12 +82,21 @@ class SettingsRepository(private val context: Context) {
                 put("BuiltIn", false)
                 put("TargetHeight", p.targetHeight)
                 put("MaxFps", p.maxFps)
+                put("RequireH264", p.requireH264)
                 put("OutputContainer", p.container)
                 put("ConvertPolicy", p.convertPolicy)
+                put("TvMode", p.tvMode)
+                put("EncoderMode", p.encoderMode)
+                put("CpuPreset", p.cpuPreset)
+                put("SegFormat", p.segFormat)
+                put("MaxBitrateKbps", p.maxBitrateKbps)
+                put("StrictMaxSize", p.strictMaxSize || p.maxFileGb > 0.0)
                 put("AudioOnly", p.audioOnly)
+                put("AudioFormat", p.audioFormat)
                 put("AudioCodec", p.audioCodec)
                 put("AudioBitrate", p.audioBitrate)
                 put("MaxFileGB", p.maxFileGb)
+                put("CustomArgs", p.customArgs)
                 put("Notes", p.notes)
             })
         }
