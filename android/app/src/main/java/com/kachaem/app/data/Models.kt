@@ -1,10 +1,10 @@
 package com.kachaem.app.data
 
 object AppVersions {
-    const val PLATFORM_VERSION = "2026.3"
-    const val ANDROID_VERSION = "1.2"
-    const val WINDOWS_VERSION = "2.4"
-    const val CLI_VERSION = "v3.30"
+    const val PLATFORM_VERSION = "2026.4"
+    const val ANDROID_VERSION = "1.3"
+    const val WINDOWS_VERSION = "2.5"
+    const val CLI_VERSION = "v3.31"
 }
 
 enum class AudioCodec(val id: String, val label: String) {
@@ -166,6 +166,7 @@ data class AppSettings(
     val embedThumbnail: Boolean = false,
     val sponsorBlockMode: String = "off",
     val customArgs: String = "",
+    val updateUrl: String = "https://github.com/eliazmob-netizen/Kachaem/releases/latest/download/update.json",
     val customProfiles: List<ProfileItem> = emptyList()
 )
 

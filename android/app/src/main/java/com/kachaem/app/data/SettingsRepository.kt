@@ -65,6 +65,7 @@ class SettingsRepository(private val context: Context) {
                 embedThumbnail = j.optBoolean("EmbedThumbnail", false),
                 sponsorBlockMode = j.optString("SponsorBlockMode", "off"),
                 customArgs = j.optString("CustomArgs", ""),
+                updateUrl = j.optString("UpdateUrl", "https://github.com/eliazmob-netizen/Kachaem/releases/latest/download/update.json"),
                 customProfiles = customList
             )
         } catch (_: Exception) {
@@ -118,6 +119,7 @@ class SettingsRepository(private val context: Context) {
             put("EmbedThumbnail", s.embedThumbnail)
             put("SponsorBlockMode", s.sponsorBlockMode)
             put("CustomArgs", s.customArgs)
+            put("UpdateUrl", s.updateUrl)
             put("CustomProfiles", cpArr)
         }
         prefs.edit().putString("settings_json", j.toString()).apply()

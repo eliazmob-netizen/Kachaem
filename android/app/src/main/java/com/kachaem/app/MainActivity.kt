@@ -19,6 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import com.kachaem.app.core.AppUpdateInfo
+import com.kachaem.app.core.AppUpdater
 import com.kachaem.app.core.HardwareInspector
 import com.kachaem.app.core.MihomoManager
 import com.kachaem.app.core.SelfCheckManager
@@ -45,10 +47,20 @@ import java.util.UUID
 class MainActivity : ComponentActivity() {
     private lateinit var repo: SettingsRepository
     private val pendingShare = mutableStateOf<IncomingPayload?>(null)
+    private var pendingApkFile: File? = null
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* re-check happens in UI */ }
+
+    override fun onResume() {
+        super.onResume()
+        val apk = pendingApkFile
+        if (apk != null && apk.exists() && AppUpdater.canInstallPackages(this)) {
+            pendingApkFile = null
+            AppUpdater.installApk(this, apk)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -85,6 +97,63 @@ class MainActivity : ComponentActivity() {
                 var engineUpdateStatus by remember { mutableStateOf("") }
                 var isUpdatingEngine by remember { mutableStateOf(false) }
 
+                // Simple app self-updater state
+                var availableAppUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+                var appUpdateStatus by remember { mutableStateOf("") }
+                var appUpdateProgress by remember { mutableStateOf(-1) }
+                var isCheckingAppUpdate by remember { mutableStateOf(false) }
+
+                fun checkAppUpdate(silent: Boolean) {
+                    if (isCheckingAppUpdate) return
+                    isCheckingAppUpdate = true
+                    if (!silent) appUpdateStatus = "Проверяю новую версию..."
+                    lifecycleScope.launch {
+                        val res = AppUpdater.checkForUpdate(settings.updateUrl)
+                        isCheckingAppUpdate = false
+                        res.onSuccess { info ->
+                            availableAppUpdate = info
+                            appUpdateStatus = when {
+                                info != null -> "Доступна версия ${info.versionName} (код ${info.versionCode})"
+                                !silent -> "Установлена последняя версия (${BuildConfig.VERSION_NAME})"
+                                else -> ""
+                            }
+                        }.onFailure { err ->
+                            if (!silent) {
+                                appUpdateStatus = err.message ?: "Не удалось проверить обновление"
+                            }
+                        }
+                    }
+                }
+
+                fun downloadAndInstallAppUpdate() {
+                    val info = availableAppUpdate ?: return
+                    if (appUpdateProgress in 0..99) return
+                    appUpdateProgress = 0
+                    appUpdateStatus = "Скачиваю версию ${info.versionName}..."
+                    lifecycleScope.launch {
+                        val res = AppUpdater.downloadApk(this@MainActivity, info) { pct ->
+                            appUpdateProgress = pct
+                            appUpdateStatus = "Скачиваю ${info.versionName}: $pct%"
+                        }
+                        res.onSuccess { file ->
+                            appUpdateProgress = -1
+                            if (!AppUpdater.canInstallPackages(this@MainActivity)) {
+                                pendingApkFile = file
+                                appUpdateStatus = "Разрешите установку из «Качаем» — установка запустится сама."
+                                AppUpdater.openInstallPermissionSettings(this@MainActivity)
+                            } else {
+                                appUpdateStatus = "Открываю установщик..."
+                                AppUpdater.installApk(this@MainActivity, file).onFailure { err ->
+                                    appUpdateStatus = "Ошибка запуска установщика: ${err.message}"
+                                }
+                            }
+                        }.onFailure { err ->
+                            appUpdateProgress = -1
+                            appUpdateStatus = "Ошибка загрузки: ${err.message}"
+                        }
+                    }
+                }
+
                 fun refreshDiagnostics(s: AppSettings = settings) {
                     lifecycleScope.launch {
                         val reachable = withContext(Dispatchers.IO) {
@@ -105,6 +174,7 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     refreshDiagnostics(settings)
+                    checkAppUpdate(silent = true)
                 }
 
                 fun disableProxy() {
@@ -126,6 +196,12 @@ class MainActivity : ComponentActivity() {
                     mihomoState = mihomoState,
                     engineUpdateStatus = engineUpdateStatus,
                     isUpdatingEngine = isUpdatingEngine,
+                    availableAppUpdate = availableAppUpdate,
+                    appUpdateStatus = appUpdateStatus,
+                    appUpdateProgress = appUpdateProgress,
+                    isCheckingAppUpdate = isCheckingAppUpdate,
+                    onCheckAppUpdate = { checkAppUpdate(silent = false) },
+                    onInstallAppUpdate = { downloadAndInstallAppUpdate() },
                     onAddLink = { link -> inspectIncoming(link, settings) },
                     onStartStaged = {
                         QueueStore.startAllStaged()

@@ -4,6 +4,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ciVersionCode = (project.findProperty("kachaemVersionCode") as String?)?.toIntOrNull()
+val ksPath = System.getenv("KACHAEM_KEYSTORE_PATH")
+val ksPassword = System.getenv("KACHAEM_KEYSTORE_PASSWORD")
+val ksAlias = System.getenv("KACHAEM_KEY_ALIAS")
+val ksKeyPassword = System.getenv("KACHAEM_KEY_PASSWORD")
+val hasCustomKeystore = !ksPath.isNullOrBlank() &&
+    !ksPassword.isNullOrBlank() &&
+    !ksAlias.isNullOrBlank() &&
+    !ksKeyPassword.isNullOrBlank() &&
+    file(ksPath).exists()
+
 android {
     namespace = "com.kachaem.app"
     compileSdk = 35
@@ -12,17 +23,31 @@ android {
         applicationId = "com.kachaem.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = ciVersionCode ?: 4
+        versionName = "1.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
+    signingConfigs {
+        if (hasCustomKeystore) {
+            create("persistent") {
+                storeFile = file(ksPath!!)
+                storePassword = ksPassword
+                keyAlias = ksAlias
+                keyPassword = ksKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasCustomKeystore) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -30,6 +55,9 @@ android {
         }
         debug {
             isDebuggable = true
+            if (hasCustomKeystore) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
     }
 

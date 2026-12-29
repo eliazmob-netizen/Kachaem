@@ -1,5 +1,5 @@
 @echo off
-title Kachaem CLI v3.30
+title Kachaem CLI v3.31
 set "SELF=%~f0"
 set "ERR_LOG=%~dp0youtube_tv_downloader_error.log"
 set "TMP_PS1=%TEMP%\yt_tv_dl_%RANDOM%%RANDOM%.ps1"
@@ -32,9 +32,9 @@ exit /b %RC%
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$Host.UI.RawUI.WindowTitle = "Качаем CLI v3.30 — Профили, аудио, потоки, Mihomo"
+$Host.UI.RawUI.WindowTitle = "Качаем CLI v3.31 — Профили, аудио, потоки, Mihomo"
 
-$scriptVersion = "v3.30"
+$scriptVersion = "v3.31"
 $script:mihomoSession = $null
 $scriptDir     = Split-Path -Parent $env:SELF
 $toolsDir      = Join-Path $scriptDir "tools"

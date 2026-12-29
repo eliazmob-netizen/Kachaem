@@ -61,6 +61,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kachaem.app.BuildConfig
+import com.kachaem.app.core.AppUpdateInfo
 import com.kachaem.app.core.MihomoManager
 import com.kachaem.app.core.VideoDownloader
 import com.kachaem.app.data.AppSettings
@@ -83,6 +85,12 @@ fun MainScreen(
     mihomoState: MihomoManager.MihomoState,
     engineUpdateStatus: String,
     isUpdatingEngine: Boolean,
+    availableAppUpdate: AppUpdateInfo?,
+    appUpdateStatus: String,
+    appUpdateProgress: Int,
+    isCheckingAppUpdate: Boolean,
+    onCheckAppUpdate: () -> Unit,
+    onInstallAppUpdate: () -> Unit,
     onAddLink: (String) -> Unit,
     onStartStaged: () -> Unit,
     onRetryTask: (String) -> Unit,
@@ -149,6 +157,57 @@ fun MainScreen(
                     )
                 }
                 HorizontalDivider(color = Color(0xFFE2E8F0))
+                if (availableAppUpdate != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFEFF6FF))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Доступно обновление ${availableAppUpdate.versionName}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1E3A8A),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                if (appUpdateProgress in 0..100) {
+                                    "Загрузка: $appUpdateProgress%"
+                                } else {
+                                    "Установится поверх текущей версии"
+                                },
+                                fontSize = 11.sp,
+                                color = Color(0xFF1D4ED8),
+                                maxLines = 1
+                            )
+                            if (appUpdateProgress in 0..100) {
+                                Spacer(Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { (appUpdateProgress / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onInstallAppUpdate,
+                            enabled = appUpdateProgress !in 0..99,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                if (appUpdateProgress in 0..99) "$appUpdateProgress%" else "Обновить",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = Color(0xFFBFDBFE))
+                }
             }
         },
         bottomBar = {
@@ -221,6 +280,12 @@ fun MainScreen(
                 mihomoState = mihomoState,
                 engineUpdateStatus = engineUpdateStatus,
                 isUpdatingEngine = isUpdatingEngine,
+                availableAppUpdate = availableAppUpdate,
+                appUpdateStatus = appUpdateStatus,
+                appUpdateProgress = appUpdateProgress,
+                isCheckingAppUpdate = isCheckingAppUpdate,
+                onCheckAppUpdate = onCheckAppUpdate,
+                onInstallAppUpdate = onInstallAppUpdate,
                 onUpdate = onUpdateSettings,
                 onToggleMihomo = onToggleMihomo,
                 onUpdateEngine = onUpdateEngine
@@ -533,6 +598,12 @@ private fun SettingsTab(
     mihomoState: MihomoManager.MihomoState,
     engineUpdateStatus: String,
     isUpdatingEngine: Boolean,
+    availableAppUpdate: AppUpdateInfo?,
+    appUpdateStatus: String,
+    appUpdateProgress: Int,
+    isCheckingAppUpdate: Boolean,
+    onCheckAppUpdate: () -> Unit,
+    onInstallAppUpdate: () -> Unit,
     onUpdate: (AppSettings) -> Unit,
     onToggleMihomo: () -> Unit,
     onUpdateEngine: () -> Unit
@@ -541,6 +612,62 @@ private fun SettingsTab(
         modifier = modifier.fillMaxSize().padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Обновление приложения", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Текущая версия: ${BuildConfig.VERSION_NAME} (код ${BuildConfig.VERSION_CODE}). Установка идёт поверх предыдущей без потери настроек.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF475569)
+                    )
+                    if (appUpdateProgress in 0..100) {
+                        LinearProgressIndicator(
+                            progress = { (appUpdateProgress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (appUpdateStatus.isNotBlank()) {
+                        Text(appUpdateStatus, fontSize = 11.sp, color = Color(0xFF1D4ED8))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onCheckAppUpdate,
+                            enabled = !isCheckingAppUpdate && appUpdateProgress !in 0..99,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                if (isCheckingAppUpdate) "Проверка..." else "Проверить",
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (availableAppUpdate != null) {
+                            Button(
+                                onClick = onInstallAppUpdate,
+                                enabled = appUpdateProgress !in 0..99,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    if (appUpdateProgress in 0..99) "$appUpdateProgress%" else "Обновить ${availableAppUpdate.versionName}",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = settings.updateUrl,
+                        onValueChange = { onUpdate(settings.copy(updateUrl = it)) },
+                        label = { Text("Ссылка на update.json") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

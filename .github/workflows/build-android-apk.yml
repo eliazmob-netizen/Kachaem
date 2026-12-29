@@ -27,11 +27,35 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Decode persistent signing keystore (optional)
+        id: signing
+        env:
+          KACHAEM_KEYSTORE_BASE64: ${{ secrets.KACHAEM_KEYSTORE_BASE64 }}
+          KACHAEM_KEYSTORE_PASSWORD: ${{ secrets.KACHAEM_KEYSTORE_PASSWORD }}
+          KACHAEM_KEY_ALIAS: ${{ secrets.KACHAEM_KEY_ALIAS }}
+          KACHAEM_KEY_PASSWORD: ${{ secrets.KACHAEM_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KACHAEM_KEYSTORE_BASE64" && -n "$KACHAEM_KEYSTORE_PASSWORD" && -n "$KACHAEM_KEY_ALIAS" && -n "$KACHAEM_KEY_PASSWORD" ]]; then
+            echo "$KACHAEM_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kachaem.jks"
+            echo "KACHAEM_KEYSTORE_PATH=$RUNNER_TEMP/kachaem.jks" >> "$GITHUB_ENV"
+            echo "mode=persistent" >> "$GITHUB_OUTPUT"
+            echo "Using persistent signing keystore (in-place updates enabled)."
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::notice::Persistent keystore secrets not set yet — building with ephemeral debug key."
+          fi
+
       - name: Build Debug APK
         working-directory: android
+        env:
+          KACHAEM_KEYSTORE_PASSWORD: ${{ secrets.KACHAEM_KEYSTORE_PASSWORD }}
+          KACHAEM_KEY_ALIAS: ${{ secrets.KACHAEM_KEY_ALIAS }}
+          KACHAEM_KEY_PASSWORD: ${{ secrets.KACHAEM_KEY_PASSWORD }}
         run: |
           set -o pipefail
-          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee ../gradle_build.log
+          VC=$((100 + ${{ github.run_number }}))
+          echo "VERSION_CODE=$VC" >> "$GITHUB_ENV"
+          gradle assembleDebug -PkachaemVersionCode="$VC" --no-daemon --stacktrace 2>&1 | tee ../gradle_build.log
 
       - name: Report Gradle error to summary (on failure)
         if: failure()
@@ -41,34 +65,50 @@ jobs:
           grep -nE '^(e:|FAILURE:|Execution failed|Caused by:|> .*)' gradle_build.log | tail -n 80 >> "$GITHUB_STEP_SUMMARY" || tail -n 80 gradle_build.log >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Prepare APK
+      - name: Prepare APK and update.json
         id: apk
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk kachaem-android-v1.2.apk
-          SIZE="$(ls -lh kachaem-android-v1.2.apk | awk '{print $5}')"
+          VER_NAME="1.3"
+          APK_FILE="kachaem-android-v${VER_NAME}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
+          SIZE="$(ls -lh "$APK_FILE" | awk '{print $5}')"
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            TAG="android-v1.2"
+            TAG="android-v${VER_NAME}"
           fi
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_FILE}"
+          cat > update.json <<EOF
+          {
+            "versionCode": ${VERSION_CODE},
+            "versionName": "${VER_NAME} (b${{ github.run_number }})",
+            "apkUrl": "${APK_URL}",
+            "notes": "Автообновление поверх предыдущей версии"
+          }
+          EOF
+          echo "file=$APK_FILE" >> "$GITHUB_OUTPUT"
           echo "size=$SIZE" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "url=$APK_URL" >> "$GITHUB_OUTPUT"
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish APK and update.json to GitHub Releases
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.apk.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "Качаем Android v1.2 (сборка #${{ github.run_number }})"
-          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}). Прямое скачивание без лимита Actions Artifacts."
-          files: kachaem-android-v1.2.apk
+          name: "Качаем Android v${{ steps.apk.outputs.ver }} (сборка #${{ github.run_number }}, код ${VERSION_CODE})"
+          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}, подпись: `${{ steps.signing.outputs.mode }}`). Вместе с APK опубликован `update.json` для обновления внутри приложения."
+          files: |
+            ${{ steps.apk.outputs.file }}
+            update.json
           overwrite_files: true
           make_latest: 'true'
 
       - name: Write APK download link to summary
         run: |
-          echo "### Готовый APK: Качаем Android v1.2" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Готовый APK: Качаем Android v${{ steps.apk.outputs.ver }} (код ${VERSION_CODE})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Подпись:** \`${{ steps.signing.outputs.mode }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Размер:** ${{ steps.apk.outputs.size }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Скачать APK:** https://github.com/${{ github.repository }}/releases/download/${{ steps.apk.outputs.tag }}/kachaem-android-v1.2.apk" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Страница релиза:** https://github.com/${{ github.repository }}/releases/tag/${{ steps.apk.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
-
+          echo "- **Скачать APK:** ${{ steps.apk.outputs.url }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Манифест автообновления:** https://github.com/${{ github.repository }}/releases/latest/download/update.json" >> "$GITHUB_STEP_SUMMARY"

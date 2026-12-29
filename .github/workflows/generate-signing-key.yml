@@ -1,0 +1,52 @@
+name: Generate Signing Key (1 раз)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  make-key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Generate keystore, password and Base64 file
+        run: |
+          KS_PASS="$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | head -c 20)"
+          KS_ALIAS="kachaem"
+          keytool -genkeypair \
+            -keystore kachaem.jks \
+            -storetype JKS \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -alias "$KS_ALIAS" \
+            -storepass "$KS_PASS" \
+            -keypass "$KS_PASS" \
+            -dname "CN=Kachaem"
+          base64 -w 0 kachaem.jks > kachaem_base64.txt
+          cat > secrets_to_copy.txt <<EOF
+          KACHAEM_KEYSTORE_PASSWORD=$KS_PASS
+          KACHAEM_KEY_PASSWORD=$KS_PASS
+          KACHAEM_KEY_ALIAS=$KS_ALIAS
+          EOF
+
+      - name: Save files to private Draft Release (visible only to owner)
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: temp-signing-key
+          name: "Временный ключ подписи (УДАЛИТЕ после копирования!)"
+          body: "Этот черновик видите ТОЛЬКО вы.\n\n1. Скачайте `kachaem_base64.txt`, `secrets_to_copy.txt` и `kachaem.jks` (сохраните `kachaem.jks` и пароль себе в надёжное место).\n2. В GitHub → Settings → Secrets and variables → Actions добавьте 4 секрета:\n   - `KACHAEM_KEYSTORE_BASE64` = всё содержимое `kachaem_base64.txt`\n   - `KACHAEM_KEYSTORE_PASSWORD` = значение из `secrets_to_copy.txt`\n   - `KACHAEM_KEY_PASSWORD` = то же значение\n   - `KACHAEM_KEY_ALIAS` = `kachaem`\n3. **Удалите этот черновик релиза!**"
+          draft: true
+          make_latest: 'false'
+          files: |
+            kachaem.jks
+            kachaem_base64.txt
+            secrets_to_copy.txt
+          overwrite_files: true
