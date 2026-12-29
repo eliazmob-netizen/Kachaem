@@ -84,7 +84,7 @@ jobs:
       - name: Prepare APK and update.json
         id: apk
         run: |
-          VER_NAME="1.4"
+          VER_NAME="1.5"
           APK_FILE="kachaem-android-v${VER_NAME}.apk"
           cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
           SIZE="$(ls -lh "$APK_FILE" | awk '{print $5}')"
@@ -99,7 +99,7 @@ jobs:
             "versionCode": ${VERSION_CODE},
             "versionName": "${VER_NAME} (b${{ github.run_number }})",
             "apkUrl": "${APK_URL}",
-            "notes": "Встроенное ядро Mihomo с автозапуском перед чтением ссылки и исправление формата yt-dlp"
+            "notes": "Сохранение в Downloads/Kachaem (MediaStore), перебор серверов Mihomo для YouTube, обновлённый интерфейс без дублирующего баннера"
           }
           EOF
           echo "file=$APK_FILE" >> "$GITHUB_OUTPUT"
@@ -114,7 +114,7 @@ jobs:
           tag_name: ${{ steps.apk.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: "Качаем Android v${{ steps.apk.outputs.ver }} (сборка #${{ github.run_number }}, код ${VERSION_CODE})"
-          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}, подпись: `${{ steps.signing.outputs.mode }}`). Встроен реальный движок Mihomo (arm64-v8a / armeabi-v7a) + автозапуск перед обработкой ссылок."
+          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}, подпись: `${{ steps.signing.outputs.mode }}`). Android 1.5: публикация в Downloads/Kachaem, автоматический перебор серверов Mihomo для видеопотоков YouTube, обновлённый интерфейс."
           files: |
             ${{ steps.apk.outputs.file }}
             update.json

@@ -22,6 +22,7 @@ import androidx.lifecycle.lifecycleScope
 import com.kachaem.app.core.AppUpdateInfo
 import com.kachaem.app.core.AppUpdater
 import com.kachaem.app.core.HardwareInspector
+import com.kachaem.app.core.MediaStorePublisher
 import com.kachaem.app.core.MihomoManager
 import com.kachaem.app.core.SelfCheckManager
 import com.kachaem.app.core.TorrentEngine
@@ -96,6 +97,7 @@ class MainActivity : ComponentActivity() {
                 }
                 var engineUpdateStatus by remember { mutableStateOf("") }
                 var isUpdatingEngine by remember { mutableStateOf(false) }
+                var systemVpnActive by remember { mutableStateOf(MihomoManager.isSystemVpnActive(this)) }
 
                 // Simple app self-updater state
                 var availableAppUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
@@ -160,6 +162,7 @@ class MainActivity : ComponentActivity() {
                             MihomoManager.checkLocalProxyReachable(s)
                         }
                         hwInfo = HardwareInspector.inspect(this@MainActivity)
+                        systemVpnActive = MihomoManager.isSystemVpnActive(this@MainActivity)
                         checks = SelfCheckManager.runChecks(
                             this@MainActivity,
                             s,
@@ -194,6 +197,7 @@ class MainActivity : ComponentActivity() {
                     hwInfo = hwInfo,
                     checks = checks,
                     mihomoState = mihomoState,
+                    systemVpnActive = systemVpnActive,
                     engineUpdateStatus = engineUpdateStatus,
                     isUpdatingEngine = isUpdatingEngine,
                     availableAppUpdate = availableAppUpdate,
@@ -211,11 +215,24 @@ class MainActivity : ComponentActivity() {
                         QueueStore.retryTask(id)
                         DownloadForegroundService.triggerQueue(this)
                     },
+                    onSwitchServerAndRetry = { id ->
+                        lifecycleScope.launch {
+                            if (settings.proxyMode == "mihomo_sub") {
+                                withContext(Dispatchers.IO) {
+                                    MihomoManager.switchToNextNode("повтор с новым сервером")
+                                }
+                            }
+                            QueueStore.retryTask(id)
+                            DownloadForegroundService.triggerQueue(this@MainActivity)
+                        }
+                    },
                     onRemoveTask = { id ->
                         VideoDownloader.cancel(id)
                         TorrentEngine.cancel(id)
                         QueueStore.removeTask(id)
                     },
+                    onOpenFile = { path -> MediaStorePublisher.openFile(this, path) },
+                    onOpenDownloadsFolder = { MediaStorePublisher.openDownloadsFolder(this) },
                     onDisableProxy = { disableProxy() },
                     onSelectProfile = { id ->
                         val next = settings.copy(activeProfile = id)
@@ -250,6 +267,26 @@ class MainActivity : ComponentActivity() {
                         lifecycleScope.launch {
                             withContext(Dispatchers.IO) {
                                 MihomoManager.toggleManual(this@MainActivity, settings)
+                            }
+                            refreshDiagnostics()
+                        }
+                    },
+                    onFindFastestNode = {
+                        lifecycleScope.launch {
+                            withContext(Dispatchers.IO) {
+                                if (!MihomoManager.state.value.running) {
+                                    MihomoManager.toggleManual(this@MainActivity, settings)
+                                } else {
+                                    MihomoManager.selectFastestWorkingNode(limitToTest = 10)
+                                }
+                            }
+                            refreshDiagnostics()
+                        }
+                    },
+                    onSwitchMihomoNode = {
+                        lifecycleScope.launch {
+                            withContext(Dispatchers.IO) {
+                                MihomoManager.switchToNextNode("вручную")
                             }
                             refreshDiagnostics()
                         }
@@ -430,7 +467,7 @@ class MainActivity : ComponentActivity() {
                         source = source,
                         kind = TaskKind.VIDEO,
                         loading = true,
-                        title = "Запуск Mihomo..."
+                        title = "Запуск Mihomo и подбор сервера..."
                     )
                     MihomoManager.acquireForWork(this@MainActivity, settings)
                     pendingShare.value = IncomingPayload(
@@ -441,7 +478,19 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 try {
-                    val probe = VideoDownloader.probeUrl(this@MainActivity, source, settings)
+                    val probe = VideoDownloader.probeUrl(
+                        context = this@MainActivity,
+                        url = source,
+                        settings = settings,
+                        onStatus = { statusText ->
+                            runOnUiThread {
+                                val current = pendingShare.value
+                                if (current != null && current.loading && current.source == source) {
+                                    pendingShare.value = current.copy(title = statusText)
+                                }
+                            }
+                        }
+                    )
                     pendingShare.value = IncomingPayload(
                         source = source,
                         kind = TaskKind.VIDEO,

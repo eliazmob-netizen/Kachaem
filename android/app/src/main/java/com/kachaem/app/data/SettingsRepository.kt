@@ -177,6 +177,7 @@ class SettingsRepository(private val context: Context) {
                         speedText = j.optString("speedText", ""),
                         stageText = j.optString("stageText", restoredStatus.label),
                         errorText = j.optString("errorText", ""),
+                        savedPath = j.optString("savedPath", ""),
                         peers = j.optInt("peers", 0),
                         createdAt = j.optLong("createdAt", System.currentTimeMillis())
                     )
@@ -208,6 +209,7 @@ class SettingsRepository(private val context: Context) {
                 put("speedText", t.speedText)
                 put("stageText", t.stageText)
                 put("errorText", t.errorText)
+                put("savedPath", t.savedPath)
                 put("peers", t.peers)
                 put("createdAt", t.createdAt)
             })

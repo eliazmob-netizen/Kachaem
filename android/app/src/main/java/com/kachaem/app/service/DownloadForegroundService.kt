@@ -208,7 +208,6 @@ class DownloadForegroundService : Service() {
                     task = task,
                     profile = profile,
                     settings = settings,
-                    saveDir = saveDir,
                     onProgress = { pct, spd, stage ->
                         QueueStore.updateTask(task.id) {
                             it.copy(
@@ -229,8 +228,15 @@ class DownloadForegroundService : Service() {
             if (cancelledIds.remove(task.id)) {
                 QueueStore.updateTask(task.id) { it.copy(status = TaskStatus.CANCELLED, stageText = "Отменено") }
             } else if (result.isSuccess) {
+                val outPath = result.getOrNull().orEmpty().ifBlank { "Downloads/${settings.outDirName.ifBlank { "Kachaem" }}" }
                 QueueStore.updateTask(task.id) {
-                    it.copy(status = TaskStatus.DONE, progress = 100, speedText = "", stageText = "Сохранено в ${saveDir.name}")
+                    it.copy(
+                        status = TaskStatus.DONE,
+                        progress = 100,
+                        speedText = "",
+                        savedPath = outPath,
+                        stageText = "Сохранено"
+                    )
                 }
             } else {
                 val msg = result.exceptionOrNull()?.message ?: "Неизвестная ошибка"

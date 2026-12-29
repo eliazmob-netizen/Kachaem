@@ -90,14 +90,47 @@ object VideoDownloader {
         return (errLine ?: text.lineSequence().lastOrNull { it.isNotBlank() } ?: text).take(260)
     }
 
+    private fun isFailoverEligibleError(raw: String): Boolean {
+        val text = raw.lowercase()
+        if (text.contains("video unavailable") || text.contains("private video") || text.contains("members-only")) {
+            return false
+        }
+        return listOf(
+            "no address associated with hostname",
+            "errno 7",
+            "errno 111",
+            "errno 104",
+            "connection refused",
+            "connection reset",
+            "connection aborted",
+            "temporary failure in name resolution",
+            "name or service not known",
+            "timed out",
+            "timeout",
+            "failed to extract any player response",
+            "sign in to confirm",
+            "not a bot",
+            "http error 403",
+            "http error 429",
+            "http error 502",
+            "http error 503",
+            "ssl",
+            "eof",
+            "proxy",
+            "unable to download api page",
+            "unable to download webpage",
+            "transporterror",
+            "incomplete read",
+            "requested format is not available"
+        ).any { text.contains(it) }
+    }
+
     private fun applyNetworkFlags(req: YoutubeDLRequest, settings: AppSettings) {
         req.addOption("--force-ipv4")
         req.addOption("--socket-timeout", "20")
-        req.addOption("--retries", "3")
-        req.addOption("--extractor-retries", "2")
-        // IMPORTANT: never pass addOption("--proxy", "") in youtubedl-android!
-        // Empty string values are dropped when building argv, causing yt-dlp to consume
-        // the next flag (-f) as the proxy value and treat the format string as a URL.
+        req.addOption("--retries", "2")
+        req.addOption("--extractor-retries", "1")
+        // Omit --proxy completely when blank/null; passing an empty string breaks argv in yt-dlp.
         val proxy = MihomoManager.activeProxyUrl(settings)
         if (!proxy.isNullOrBlank()) {
             req.addOption("--proxy", proxy)
@@ -117,54 +150,85 @@ object VideoDownloader {
     suspend fun probeUrl(
         context: Context,
         url: String,
-        settings: AppSettings
+        settings: AppSettings,
+        onStatus: ((String) -> Unit)? = null
     ): ProbeResult = withContext(Dispatchers.IO) {
         if (!ensureInit(context)) {
             return@withContext ProbeResult(url, emptyList(), "Движок yt-dlp/ffmpeg не инициализирован")
         }
-        val req = YoutubeDLRequest(url).apply {
-            addOption("--dump-single-json")
-            addOption("--no-playlist")
-            applyNetworkFlags(this, settings)
-        }
-        val resp = try {
-            YoutubeDL.getInstance().execute(req)
-        } catch (e: Exception) {
-            return@withContext ProbeResult(
-                url,
-                emptyList(),
-                friendlyError(e.message ?: "Ошибка чтения потоков")
-            )
+
+        val canCycleMihomo = settings.proxyMode == "mihomo_sub" && MihomoManager.activeProxyUrl(settings) != null
+        val maxAttempts = if (canCycleMihomo) MihomoManager.maxFailoverAttempts() else 1
+        var lastErrorRaw = ""
+
+        for (attempt in 1..maxAttempts) {
+            if (canCycleMihomo) {
+                val st = MihomoManager.state.value
+                val nodeShort = st.activeNode.take(28)
+                onStatus?.invoke("Проверка потоков ($attempt/$maxAttempts): $nodeShort")
+            }
+
+            val req = YoutubeDLRequest(url).apply {
+                addOption("--dump-single-json")
+                addOption("--no-playlist")
+                applyNetworkFlags(this, settings)
+            }
+
+            val resp = try {
+                YoutubeDL.getInstance().execute(req)
+            } catch (e: Exception) {
+                lastErrorRaw = e.message ?: "Ошибка чтения потоков"
+                if (canCycleMihomo && attempt < maxAttempts && isFailoverEligibleError(lastErrorRaw)) {
+                    val nextNode = MihomoManager.switchToNextNode("поиск рабочего потока")
+                    if (nextNode != null) {
+                        onStatus?.invoke("Сервер не подошёл → пробую ${nextNode.take(28)}")
+                        continue
+                    }
+                }
+                return@withContext ProbeResult(url, emptyList(), friendlyError(lastErrorRaw))
+            }
+
+            val json = runCatching { JSONObject(resp.out) }.getOrNull()
+            if (json == null) {
+                lastErrorRaw = resp.err.ifBlank { resp.out }
+                if (canCycleMihomo && attempt < maxAttempts && isFailoverEligibleError(lastErrorRaw)) {
+                    val nextNode = MihomoManager.switchToNextNode("ошибка разбора")
+                    if (nextNode != null) {
+                        onStatus?.invoke("Сервер не подошёл → пробую ${nextNode.take(28)}")
+                        continue
+                    }
+                }
+                return@withContext ProbeResult(url, emptyList(), friendlyError(lastErrorRaw))
+            }
+
+            if (canCycleMihomo) {
+                MihomoManager.markCurrentNodeGood()
+            }
+
+            val title = json.optString("title", url).ifBlank { url }
+            val formats = json.optJSONArray("formats") ?: return@withContext ProbeResult(title, emptyList())
+            val out = mutableListOf<StreamOption>()
+            for (i in formats.length() - 1 downTo 0) {
+                val f = formats.getJSONObject(i)
+                val id = f.optString("format_id", "")
+                val ext = f.optString("ext", "")
+                val h = f.optInt("height", 0)
+                val fps = f.optInt("fps", 0)
+                val vc = f.optString("vcodec", "none")
+                val ac = f.optString("acodec", "none")
+                val bytes = f.optLong("filesize", f.optLong("filesize_approx", 0L))
+                val mb = bytes / (1024.0 * 1024.0)
+                if (id.isBlank() || (vc == "none" && ac == "none")) continue
+                val res = if (h > 0) "${h}p" else "Аудио"
+                val codecShort = if (h > 0) vc.substringBefore('.').take(6) else ac.substringBefore('.').take(6)
+                val label = "$res${if (fps > 0) " ${fps}fps" else ""} · $ext ($codecShort) · ${if (mb > 0.1) String.format("%.1f МБ", mb) else "—"}"
+                out.add(StreamOption(id, label, res, fps, vc, ac, ext, mb))
+                if (out.size >= 40) break
+            }
+            return@withContext ProbeResult(title, out)
         }
 
-        val json = runCatching { JSONObject(resp.out) }.getOrNull()
-            ?: return@withContext ProbeResult(
-                url,
-                emptyList(),
-                friendlyError(resp.err.ifBlank { resp.out })
-            )
-
-        val title = json.optString("title", url).ifBlank { url }
-        val formats = json.optJSONArray("formats") ?: return@withContext ProbeResult(title, emptyList())
-        val out = mutableListOf<StreamOption>()
-        for (i in formats.length() - 1 downTo 0) {
-            val f = formats.getJSONObject(i)
-            val id = f.optString("format_id", "")
-            val ext = f.optString("ext", "")
-            val h = f.optInt("height", 0)
-            val fps = f.optInt("fps", 0)
-            val vc = f.optString("vcodec", "none")
-            val ac = f.optString("acodec", "none")
-            val bytes = f.optLong("filesize", f.optLong("filesize_approx", 0L))
-            val mb = bytes / (1024.0 * 1024.0)
-            if (id.isBlank() || (vc == "none" && ac == "none")) continue
-            val res = if (h > 0) "${h}p" else "Аудио"
-            val codecShort = if (h > 0) vc.substringBefore('.').take(6) else ac.substringBefore('.').take(6)
-            val label = "$res${if (fps > 0) " ${fps}fps" else ""} · $ext ($codecShort) · ${if (mb > 0.1) String.format("%.1f МБ", mb) else "—"}"
-            out.add(StreamOption(id, label, res, fps, vc, ac, ext, mb))
-            if (out.size >= 40) break
-        }
-        ProbeResult(title, out)
+        ProbeResult(url, emptyList(), friendlyError(lastErrorRaw.ifBlank { "Ни один сервер Mihomo не ответил для этого видео." }))
     }
 
     suspend fun download(
@@ -172,120 +236,179 @@ object VideoDownloader {
         task: DownloadTask,
         profile: ProfileItem,
         settings: AppSettings,
-        saveDir: File,
         onProgress: (progress: Int, speedText: String, stage: String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
+        val stageDir = File(MediaStorePublisher.getStagingDir(context), task.id)
         try {
             if (!ensureInit(context)) {
                 return@withContext Result.failure(IllegalStateException("Движок yt-dlp/ffmpeg не инициализирован"))
             }
-            if (!saveDir.exists()) saveDir.mkdirs()
 
-            val req = YoutubeDLRequest(task.source).apply {
-                addOption("--no-playlist")
-                addOption("-N", settings.fragments.toString())
-                addOption("-o", "${saveDir.absolutePath}/%(title).120s.%(ext)s")
-                applyNetworkFlags(this, settings)
+            val canCycleMihomo = settings.proxyMode == "mihomo_sub" && MihomoManager.activeProxyUrl(settings) != null
+            val maxAttempts = if (canCycleMihomo) MihomoManager.maxFailoverAttempts() else 1
+            var lastEx: Exception? = null
 
-                if (profile.audioOnly) {
-                    val fmt = when {
-                        task.audioCodec != AudioCodec.AUTO.id -> task.audioCodec
-                        profile.audioFormat.isNotBlank() -> profile.audioFormat
-                        else -> "mp3"
-                    }
-                    addOption("-f", "bestaudio/best")
-                    addOption("-x")
-                    addOption("--audio-format", fmt)
-                    if (task.audioBitrate > 0) {
-                        addOption("--audio-quality", "${task.audioBitrate}K")
-                    } else if (profile.audioBitrate > 0) {
-                        addOption("--audio-quality", "${profile.audioBitrate}K")
-                    }
-                } else {
-                    if (task.selectedFormatId.isNotBlank()) {
-                        addOption("-f", "${task.selectedFormatId}+bestaudio/${task.selectedFormatId}/best")
+            for (attempt in 1..maxAttempts) {
+                runCatching { stageDir.deleteRecursively() }
+                stageDir.mkdirs()
+
+                if (canCycleMihomo) {
+                    val nodeShort = MihomoManager.state.value.activeNode.take(26)
+                    onProgress(0, "", "Mihomo ($attempt/$maxAttempts): $nodeShort")
+                }
+
+                val req = YoutubeDLRequest(task.source).apply {
+                    addOption("--no-playlist")
+                    addOption("-N", settings.fragments.toString())
+                    addOption("-o", "${stageDir.absolutePath}/%(title).120s.%(ext)s")
+                    applyNetworkFlags(this, settings)
+
+                    if (profile.audioOnly) {
+                        val fmt = when {
+                            task.audioCodec != AudioCodec.AUTO.id -> task.audioCodec
+                            profile.audioFormat.isNotBlank() -> profile.audioFormat
+                            else -> "mp3"
+                        }
+                        addOption("-f", "bestaudio/best")
+                        addOption("-x")
+                        addOption("--audio-format", fmt)
+                        if (task.audioBitrate > 0) {
+                            addOption("--audio-quality", "${task.audioBitrate}K")
+                        } else if (profile.audioBitrate > 0) {
+                            addOption("--audio-quality", "${profile.audioBitrate}K")
+                        }
                     } else {
-                        val hFilter = if (profile.targetHeight > 0) "[height<=${profile.targetHeight}]" else ""
-                        val fpsFilter = if (profile.maxFps > 0) "[fps<=${profile.maxFps + 1}]" else ""
-                        if (profile.requireH264) {
-                            addOption(
-                                "-f",
-                                "bv*$hFilter$fpsFilter[vcodec^=avc1][dynamic_range!=HDR10]+ba[ext=m4a]/bv*$hFilter$fpsFilter+ba/b$hFilter/best"
-                            )
+                        if (task.selectedFormatId.isNotBlank()) {
+                            addOption("-f", "${task.selectedFormatId}+bestaudio/${task.selectedFormatId}/best")
                         } else {
-                            addOption("-f", "bv*$hFilter$fpsFilter+ba/b$hFilter/best")
+                            val hFilter = if (profile.targetHeight > 0) "[height<=${profile.targetHeight}]" else ""
+                            val fpsFilter = if (profile.maxFps > 0) "[fps<=${profile.maxFps + 1}]" else ""
+                            if (profile.requireH264) {
+                                addOption(
+                                    "-f",
+                                    "bv*$hFilter$fpsFilter[vcodec^=avc1][dynamic_range!=HDR10]+ba[ext=m4a]/bv*$hFilter$fpsFilter+ba/b$hFilter/best"
+                                )
+                            } else {
+                                addOption("-f", "bv*$hFilter$fpsFilter+ba/b$hFilter/best")
+                            }
+                        }
+
+                        val cont = task.container.ifBlank { profile.container }.lowercase()
+                        if (cont == "mkv" || cont == "mp4") {
+                            addOption("--merge-output-format", cont)
+                        }
+                        if (cont == "mp4") {
+                            addOption("--postprocessor-args", "Merger:-movie_timescale 1000")
+                        }
+
+                        val mode = VideoMode.fromId(task.videoMode)
+                        val aCodec = AudioCodec.fromId(task.audioCodec.ifBlank { profile.audioCodec })
+                        val effAudioBr = if (task.audioBitrate > 0) task.audioBitrate else profile.audioBitrate
+                        val aCodecArg = when (aCodec) {
+                            AudioCodec.AAC -> "-c:a aac -ac 2 -ar 48000"
+                            AudioCodec.AC3 -> "-c:a ac3 -ac 2 -ar 48000"
+                            AudioCodec.MP3 -> "-c:a libmp3lame -ac 2 -ar 44100"
+                            AudioCodec.OPUS -> "-c:a libopus"
+                            AudioCodec.AUTO -> "-c:a copy"
+                        }
+                        val aBrArg = if (aCodec != AudioCodec.AUTO && effAudioBr > 0) " -b:a ${effAudioBr}k" else ""
+
+                        val shouldReencodeVideo = mode == VideoMode.REENCODE_VIDEO || profile.convertPolicy == "always"
+                        when {
+                            shouldReencodeVideo -> {
+                                val preset = profile.cpuPreset.ifBlank { "veryfast" }
+                                val brCap = if (profile.maxBitrateKbps > 0) {
+                                    " -maxrate ${profile.maxBitrateKbps}k -bufsize ${profile.maxBitrateKbps * 2}k"
+                                } else ""
+                                val vArgs = "-c:v libx264 -preset $preset -crf 23 -pix_fmt yuv420p$brCap"
+                                addOption("--postprocessor-args", "ffmpeg:$vArgs $aCodecArg$aBrArg")
+                            }
+                            mode == VideoMode.COPY_VIDEO_REENCODE_AUDIO || aCodec != AudioCodec.AUTO -> {
+                                addOption("--postprocessor-args", "ffmpeg:-c:v copy $aCodecArg$aBrArg")
+                            }
+                        }
+
+                        if (profile.maxFileGb > 0.0 && profile.strictMaxSize) {
+                            val mb = (profile.maxFileGb * 1024).toInt().coerceAtLeast(1)
+                            addOption("--max-filesize", "${mb}M")
                         }
                     }
 
-                    val cont = task.container.ifBlank { profile.container }.lowercase()
-                    if (cont == "mkv" || cont == "mp4") {
-                        addOption("--merge-output-format", cont)
+                    if (settings.embedMetadata) addOption("--embed-metadata")
+                    if (settings.embedThumbnail) addOption("--embed-thumbnail")
+                    if (settings.embedSubs && !profile.audioOnly) {
+                        addOption("--write-subs")
+                        addOption("--write-auto-subs")
+                        addOption("--embed-subs")
                     }
-                    if (cont == "mp4") {
-                        addOption("--postprocessor-args", "Merger:-movie_timescale 1000")
+                    if (settings.sponsorBlockMode == "remove") {
+                        addOption("--sponsorblock-remove", "all")
+                    } else if (settings.sponsorBlockMode == "mark") {
+                        addOption("--sponsorblock-mark", "all")
                     }
 
-                    val mode = VideoMode.fromId(task.videoMode)
-                    val aCodec = AudioCodec.fromId(task.audioCodec.ifBlank { profile.audioCodec })
-                    val effAudioBr = if (task.audioBitrate > 0) task.audioBitrate else profile.audioBitrate
-                    val aCodecArg = when (aCodec) {
-                        AudioCodec.AAC -> "-c:a aac -ac 2 -ar 48000"
-                        AudioCodec.AC3 -> "-c:a ac3 -ac 2 -ar 48000"
-                        AudioCodec.MP3 -> "-c:a libmp3lame -ac 2 -ar 44100"
-                        AudioCodec.OPUS -> "-c:a libopus"
-                        AudioCodec.AUTO -> "-c:a copy"
+                    val extra = listOf(settings.customArgs, profile.customArgs)
+                        .joinToString(" ") { it.trim() }
+                        .trim()
+                    if (extra.isNotEmpty()) {
+                        splitCustomArgs(extra).forEach { addOption(it) }
                     }
-                    val aBrArg = if (aCodec != AudioCodec.AUTO && effAudioBr > 0) " -b:a ${effAudioBr}k" else ""
+                }
 
-                    val shouldReencodeVideo = mode == VideoMode.REENCODE_VIDEO || profile.convertPolicy == "always"
-                    when {
-                        shouldReencodeVideo -> {
-                            val preset = profile.cpuPreset.ifBlank { "veryfast" }
-                            val brCap = if (profile.maxBitrateKbps > 0) {
-                                " -maxrate ${profile.maxBitrateKbps}k -bufsize ${profile.maxBitrateKbps * 2}k"
-                            } else ""
-                            val vArgs = "-c:v libx264 -preset $preset -crf 23 -pix_fmt yuv420p$brCap"
-                            addOption("--postprocessor-args", "ffmpeg:$vArgs $aCodecArg$aBrArg")
+                try {
+                    YoutubeDL.getInstance().execute(req, task.id) { progress, etaInSeconds, line ->
+                        val pct = progress.toInt().coerceIn(0, 100)
+                        val spd = Regex("([0-9.]+[KMG]iB/s)").find(line)?.groupValues?.get(1) ?: if (etaInSeconds > 0) "${etaInSeconds}с" else ""
+                        onProgress(pct, spd, if (pct >= 99) "Сборка и сохранение" else "Загрузка видео")
+                    }
+
+                    if (canCycleMihomo) {
+                        MihomoManager.markCurrentNodeGood()
+                    }
+
+                    val produced = stageDir.listFiles()
+                        ?.filter { f ->
+                            f.isFile &&
+                                !f.name.endsWith(".part", true) &&
+                                !f.name.endsWith(".ytdl", true) &&
+                                !f.name.endsWith(".temp", true)
                         }
-                        mode == VideoMode.COPY_VIDEO_REENCODE_AUDIO || aCodec != AudioCodec.AUTO -> {
-                            addOption("--postprocessor-args", "ffmpeg:-c:v copy $aCodecArg$aBrArg")
+                        ?.sortedByDescending { it.length() }
+                        .orEmpty()
+
+                    if (produced.isEmpty()) {
+                        throw IllegalStateException("Файл не был создан в папке загрузки.")
+                    }
+
+                    var primarySavedPath = ""
+                    for (file in produced) {
+                        val pubPath = MediaStorePublisher.publishToDownloads(context, file, settings.outDirName)
+                        if (primarySavedPath.isEmpty()) primarySavedPath = pubPath
+                    }
+                    runCatching { stageDir.deleteRecursively() }
+                    return@withContext Result.success(primarySavedPath)
+                } catch (e: Exception) {
+                    lastEx = e
+                    val msg = e.message.orEmpty()
+                    if (msg.contains("destroyed", ignoreCase = true) || msg.contains("cancel", ignoreCase = true)) {
+                        runCatching { stageDir.deleteRecursively() }
+                        return@withContext Result.failure(e)
+                    }
+                    if (canCycleMihomo && attempt < maxAttempts && isFailoverEligibleError(msg)) {
+                        val nextNode = MihomoManager.switchToNextNode("повтор загрузки")
+                        if (nextNode != null) {
+                            onProgress(0, "", "Смена сервера → ${nextNode.take(26)}")
+                            continue
                         }
                     }
-
-                    if (profile.maxFileGb > 0.0 && profile.strictMaxSize) {
-                        val mb = (profile.maxFileGb * 1024).toInt().coerceAtLeast(1)
-                        addOption("--max-filesize", "${mb}M")
-                    }
-                }
-
-                if (settings.embedMetadata) addOption("--embed-metadata")
-                if (settings.embedThumbnail) addOption("--embed-thumbnail")
-                if (settings.embedSubs && !profile.audioOnly) {
-                    addOption("--write-subs")
-                    addOption("--write-auto-subs")
-                    addOption("--embed-subs")
-                }
-                if (settings.sponsorBlockMode == "remove") {
-                    addOption("--sponsorblock-remove", "all")
-                } else if (settings.sponsorBlockMode == "mark") {
-                    addOption("--sponsorblock-mark", "all")
-                }
-
-                val extra = listOf(settings.customArgs, profile.customArgs)
-                    .joinToString(" ") { it.trim() }
-                    .trim()
-                if (extra.isNotEmpty()) {
-                    splitCustomArgs(extra).forEach { addOption(it) }
+                    break
                 }
             }
 
-            YoutubeDL.getInstance().execute(req, task.id) { progress, etaInSeconds, line ->
-                val pct = progress.toInt().coerceIn(0, 100)
-                val spd = Regex("([0-9.]+[KMG]iB/s)").find(line)?.groupValues?.get(1) ?: if (etaInSeconds > 0) "${etaInSeconds}с" else ""
-                onProgress(pct, spd, if (pct >= 99) "Сборка / обработка" else "Загрузка видео")
-            }
-            Result.success(saveDir.absolutePath)
+            runCatching { stageDir.deleteRecursively() }
+            Result.failure(lastEx ?: IllegalStateException("Не удалось скачать видео через доступные серверы Mihomo."))
         } catch (e: Exception) {
+            runCatching { stageDir.deleteRecursively() }
             Result.failure(e)
         }
     }

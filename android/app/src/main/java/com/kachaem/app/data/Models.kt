@@ -1,10 +1,10 @@
 package com.kachaem.app.data
 
 object AppVersions {
-    const val PLATFORM_VERSION = "2026.5"
-    const val ANDROID_VERSION = "1.4"
-    const val WINDOWS_VERSION = "2.6"
-    const val CLI_VERSION = "v3.32"
+    const val PLATFORM_VERSION = "2026.6"
+    const val ANDROID_VERSION = "1.5"
+    const val WINDOWS_VERSION = "2.7"
+    const val CLI_VERSION = "v3.33"
 }
 
 enum class AudioCodec(val id: String, val label: String) {
@@ -205,6 +205,7 @@ data class DownloadTask(
     val speedText: String = "",
     val stageText: String = "Ожидание",
     val errorText: String = "",
+    val savedPath: String = "",
     val peers: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 )

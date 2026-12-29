@@ -1,9 +1,14 @@
 package com.kachaem.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,15 +29,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -45,6 +60,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kachaem.app.BuildConfig
 import com.kachaem.app.core.AppUpdateInfo
+import com.kachaem.app.core.MediaStorePublisher
 import com.kachaem.app.core.MihomoManager
 import com.kachaem.app.core.VideoDownloader
 import com.kachaem.app.data.AppSettings
@@ -75,6 +93,21 @@ import com.kachaem.app.data.SelfCheckItem
 import com.kachaem.app.data.TaskKind
 import com.kachaem.app.data.TaskStatus
 
+private val Slate900 = Color(0xFF0F172A)
+private val Slate700 = Color(0xFF334155)
+private val Slate500 = Color(0xFF64748B)
+private val Slate400 = Color(0xFF94A3B8)
+private val BorderLight = Color(0xFFE2E8F0)
+private val BgSurface = Color(0xFFF1F5F9)
+private val Blue600 = Color(0xFF2563EB)
+private val Blue50 = Color(0xFFEFF6FF)
+private val Green700 = Color(0xFF15803D)
+private val Green50 = Color(0xFFF0FDF4)
+private val Red700 = Color(0xFFB91C1C)
+private val Red50 = Color(0xFFFEF2F2)
+private val Amber700 = Color(0xFFB45309)
+private val Amber50 = Color(0xFFFFFBEB)
+
 @Composable
 fun MainScreen(
     settings: AppSettings,
@@ -83,6 +116,7 @@ fun MainScreen(
     hwInfo: HardwareInfo,
     checks: List<SelfCheckItem>,
     mihomoState: MihomoManager.MihomoState,
+    systemVpnActive: Boolean,
     engineUpdateStatus: String,
     isUpdatingEngine: Boolean,
     availableAppUpdate: AppUpdateInfo?,
@@ -94,13 +128,18 @@ fun MainScreen(
     onAddLink: (String) -> Unit,
     onStartStaged: () -> Unit,
     onRetryTask: (String) -> Unit,
+    onSwitchServerAndRetry: (String) -> Unit,
     onRemoveTask: (String) -> Unit,
+    onOpenFile: (String) -> Unit,
+    onOpenDownloadsFolder: () -> Unit,
     onDisableProxy: () -> Unit,
     onSelectProfile: (String) -> Unit,
     onSaveProfile: (ProfileItem) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
     onToggleMihomo: () -> Unit,
+    onFindFastestNode: () -> Unit,
+    onSwitchMihomoNode: () -> Unit,
     onApplyHwTune: () -> Unit,
     onRunSelfCheck: () -> Unit,
     onUpdateEngine: () -> Unit,
@@ -110,9 +149,42 @@ fun MainScreen(
     var urlInput by remember { mutableStateOf("") }
     var showProfileEditor by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<ProfileItem?>(null) }
+    var updateBannerDismissed by remember { mutableStateOf(false) }
+
+    val statusText: String
+    val statusFg: Color
+    val statusBg: Color
+    when {
+        mihomoState.running -> {
+            val shortNode = mihomoState.activeNode.take(16).ifBlank { "ВКЛ" }
+            statusText = "Mihomo: $shortNode"
+            statusFg = Green700
+            statusBg = Green50
+        }
+        systemVpnActive -> {
+            statusText = "VPN активен"
+            statusFg = Blue600
+            statusBg = Blue50
+        }
+        settings.proxyMode == "mihomo_sub" -> {
+            statusText = "Mihomo: авто"
+            statusFg = Amber700
+            statusBg = Amber50
+        }
+        settings.proxyMode == "local" -> {
+            statusText = "Прокси: авто"
+            statusFg = Slate700
+            statusBg = BgSurface
+        }
+        else -> {
+            statusText = "Сеть: прямая"
+            statusFg = Slate500
+            statusBg = BgSurface
+        }
+    }
 
     Scaffold(
-        containerColor = Color(0xFFF4F6FA),
+        containerColor = BgSurface,
         topBar = {
             Column(
                 modifier = Modifier
@@ -123,52 +195,57 @@ fun MainScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "Качаем",
-                            fontSize = 18.sp,
+                            fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A),
+                            color = Slate900,
                             maxLines = 1
                         )
                         Text(
-                            "Android ${AppVersions.ANDROID_VERSION} · Win ${AppVersions.WINDOWS_VERSION} · CLI ${AppVersions.CLI_VERSION}",
+                            "v${AppVersions.ANDROID_VERSION} · Win ${AppVersions.WINDOWS_VERSION} · CLI ${AppVersions.CLI_VERSION}",
                             fontSize = 11.sp,
-                            color = Color(0xFF64748B),
+                            color = Slate500,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Text(
-                        when {
-                            mihomoState.running -> "Прокси: ВКЛ"
-                            settings.proxyMode == "mihomo_sub" -> "Mihomo: выкл."
-                            settings.proxyMode == "local" -> "Прокси: выкл."
-                            else -> "Сеть: VPN/прямая"
-                        },
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (mihomoState.running) Color(0xFF16A34A) else Color(0xFF64748B),
-                        maxLines = 1
-                    )
+                    Surface(
+                        color = statusBg,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, statusFg.copy(alpha = 0.2f)),
+                        modifier = Modifier.clickable { tab = 2 }
+                    ) {
+                        Text(
+                            statusText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = statusFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
                 }
-                HorizontalDivider(color = Color(0xFFE2E8F0))
-                if (availableAppUpdate != null) {
+                HorizontalDivider(color = BorderLight)
+                // Show top update banner only OUTSIDE Settings tab to eliminate duplicate update UI
+                if (tab != 2 && availableAppUpdate != null && !updateBannerDismissed) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFFEFF6FF))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .background(Blue50)
+                            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Доступно обновление ${availableAppUpdate.versionName}",
+                                "Доступна версия ${availableAppUpdate.versionName}",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF1E3A8A),
@@ -179,10 +256,10 @@ fun MainScreen(
                                 if (appUpdateProgress in 0..100) {
                                     "Загрузка: $appUpdateProgress%"
                                 } else {
-                                    "Установится поверх текущей версии"
+                                    "Обновится поверх текущей"
                                 },
                                 fontSize = 11.sp,
-                                color = Color(0xFF1D4ED8),
+                                color = Blue600,
                                 maxLines = 1
                             )
                             if (appUpdateProgress in 0..100) {
@@ -196,7 +273,8 @@ fun MainScreen(
                         Button(
                             onClick = onInstallAppUpdate,
                             enabled = appUpdateProgress !in 0..99,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
                                 if (appUpdateProgress in 0..99) "$appUpdateProgress%" else "Обновить",
@@ -205,13 +283,24 @@ fun MainScreen(
                                 softWrap = false
                             )
                         }
+                        IconButton(
+                            onClick = { updateBannerDismissed = true },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Скрыть",
+                                tint = Slate500,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                     HorizontalDivider(color = Color(0xFFBFDBFE))
                 }
             }
         },
         bottomBar = {
-            NavigationBar(containerColor = Color.White) {
+            NavigationBar(containerColor = Color.White, tonalElevation = 0.dp) {
                 NavigationBarItem(
                     selected = tab == 0,
                     onClick = { tab = 0 },
@@ -253,10 +342,14 @@ fun MainScreen(
                     }
                 },
                 tasks = tasks,
-                hasProxyConfigured = settings.proxyMode.isNotBlank(),
+                settings = settings,
+                mihomoState = mihomoState,
                 onStartStaged = onStartStaged,
                 onRetryTask = onRetryTask,
+                onSwitchServerAndRetry = onSwitchServerAndRetry,
                 onRemoveTask = onRemoveTask,
+                onOpenFile = onOpenFile,
+                onOpenDownloadsFolder = onOpenDownloadsFolder,
                 onDisableProxy = onDisableProxy
             )
             1 -> ProfilesTab(
@@ -278,6 +371,7 @@ fun MainScreen(
                 modifier = contentMod,
                 settings = settings,
                 mihomoState = mihomoState,
+                systemVpnActive = systemVpnActive,
                 engineUpdateStatus = engineUpdateStatus,
                 isUpdatingEngine = isUpdatingEngine,
                 availableAppUpdate = availableAppUpdate,
@@ -286,8 +380,11 @@ fun MainScreen(
                 isCheckingAppUpdate = isCheckingAppUpdate,
                 onCheckAppUpdate = onCheckAppUpdate,
                 onInstallAppUpdate = onInstallAppUpdate,
+                onOpenDownloadsFolder = onOpenDownloadsFolder,
                 onUpdate = onUpdateSettings,
                 onToggleMihomo = onToggleMihomo,
+                onFindFastestNode = onFindFastestNode,
+                onSwitchMihomoNode = onSwitchMihomoNode,
                 onUpdateEngine = onUpdateEngine
             )
             3 -> DiagnosticsTab(
@@ -317,158 +414,403 @@ fun MainScreen(
 }
 
 @Composable
+private fun SectionCard(content: @Composable () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, BorderLight),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun TagChip(text: String, bg: Color = BgSurface, fg: Color = Slate700) {
+    Surface(color = bg, shape = RoundedCornerShape(6.dp)) {
+        Text(
+            text = text,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
 private fun QueueTab(
     modifier: Modifier,
     urlInput: String,
     onUrlChange: (String) -> Unit,
     onAdd: () -> Unit,
     tasks: List<DownloadTask>,
-    hasProxyConfigured: Boolean,
+    settings: AppSettings,
+    mihomoState: MihomoManager.MihomoState,
     onStartStaged: () -> Unit,
     onRetryTask: (String) -> Unit,
+    onSwitchServerAndRetry: (String) -> Unit,
     onRemoveTask: (String) -> Unit,
+    onOpenFile: (String) -> Unit,
+    onOpenDownloadsFolder: () -> Unit,
     onDisableProxy: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    var filter by remember { mutableStateOf("all") } // all, active, done, error
+
+    val activeCount = tasks.count { it.status == TaskStatus.RUNNING || it.status == TaskStatus.PENDING || it.status == TaskStatus.STAGED || it.status == TaskStatus.PAUSED }
+    val doneCount = tasks.count { it.status == TaskStatus.DONE }
+    val errCount = tasks.count { it.status == TaskStatus.ERROR || it.status == TaskStatus.CANCELLED }
+
+    val visibleTasks = remember(tasks, filter) {
+        when (filter) {
+            "active" -> tasks.filter { it.status == TaskStatus.RUNNING || it.status == TaskStatus.PENDING || it.status == TaskStatus.STAGED || it.status == TaskStatus.PAUSED }
+            "done" -> tasks.filter { it.status == TaskStatus.DONE }
+            "error" -> tasks.filter { it.status == TaskStatus.ERROR || it.status == TaskStatus.CANCELLED }
+            else -> tasks
+        }
+    }
+
     LazyColumn(
-        modifier = modifier.fillMaxSize().padding(14.dp),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("Видео или торрент (magnet / ссылка)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = onUrlChange,
-                        placeholder = { Text("https://... или magnet:?xt=...", fontSize = 13.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+            SectionCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Новая загрузка", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Slate900)
+                    Text(
+                        "Папка: Downloads/${settings.outDirName.ifBlank { "Kachaem" }}",
+                        fontSize = 11.sp,
+                        color = Slate500,
+                        modifier = Modifier.clickable { onOpenDownloadsFolder() }
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onAdd, modifier = Modifier.weight(1f)) {
-                            Text("Разобрать и добавить", maxLines = 1, softWrap = false)
-                        }
-                        if (tasks.any { it.status == TaskStatus.STAGED }) {
-                            OutlinedButton(
-                                onClick = onStartStaged,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Text("Старт", maxLines = 1, softWrap = false)
+                }
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = onUrlChange,
+                    placeholder = { Text("https://... или magnet:?xt=...", fontSize = 13.sp) },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (urlInput.isNotEmpty()) {
+                            IconButton(onClick = { onUrlChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Очистить", modifier = Modifier.size(18.dp))
                             }
+                        } else {
+                            IconButton(onClick = {
+                                val clip = clipboard.getText()?.text?.trim().orEmpty()
+                                if (clip.isNotEmpty()) onUrlChange(clip)
+                            }) {
+                                Icon(Icons.Default.ContentPaste, contentDescription = "Вставить", modifier = Modifier.size(18.dp), tint = Blue600)
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onAdd,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(vertical = 11.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Добавить ссылку", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (tasks.any { it.status == TaskStatus.STAGED }) {
+                        OutlinedButton(
+                            onClick = onStartStaged,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Старт", maxLines = 1, softWrap = false)
                         }
                     }
                 }
             }
         }
-        if (tasks.isEmpty()) {
+
+        if (tasks.isNotEmpty()) {
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val tabs = listOf(
+                        Triple("all", "Все", tasks.size),
+                        Triple("active", "В работе", activeCount),
+                        Triple("done", "Готово", doneCount),
+                        Triple("error", "Ошибки", errCount)
+                    )
+                    tabs.forEach { (id, label, count) ->
+                        val selected = filter == id
+                        Surface(
+                            color = if (selected) Blue600 else Color.White,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (selected) Blue600 else BorderLight),
+                            modifier = Modifier.clickable { filter = id }
+                        ) {
+                            Text(
+                                "$label ($count)",
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) Color.White else Slate700,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (visibleTasks.isEmpty()) {
+            item {
+                SectionCard {
                     Text(
-                        "Очередь пуста. Вставьте ссылку или нажмите «Поделиться» в YouTube, браузере или торрент-сайте и выберите «Качаем».",
+                        if (tasks.isEmpty()) {
+                            "Очередь пуста. Вставьте ссылку кнопкой выше или нажмите «Поделиться» в YouTube, браузере или торрент-клиенте и выберите «Качаем»."
+                        } else {
+                            "В этой вкладке пока нет задач."
+                        },
                         fontSize = 13.sp,
-                        color = Color(0xFF64748B),
-                        modifier = Modifier.padding(16.dp)
+                        color = Slate500
                     )
                 }
             }
         } else {
-            items(tasks, key = { it.id }) { task ->
+            items(visibleTasks, key = { it.id }) { task ->
                 var showLog by remember(task.id) { mutableStateOf(false) }
                 val isErr = task.status == TaskStatus.ERROR
-                val isConnRefused = task.errorText.contains("Connection refused", ignoreCase = true) ||
-                    task.errorText.contains("Errno 111", ignoreCase = true)
+                val isDone = task.status == TaskStatus.DONE
+                val isRunning = task.status == TaskStatus.RUNNING
+                val badgeBg = when {
+                    isErr -> Red50
+                    isDone -> Green50
+                    isRunning -> Blue50
+                    else -> BgSurface
+                }
+                val badgeFg = when {
+                    isErr -> Red700
+                    isDone -> Green700
+                    isRunning -> Blue600
+                    else -> Slate700
+                }
+                val isNetworkErr = task.errorText.contains("Connection refused", ignoreCase = true) ||
+                    task.errorText.contains("Errno 111", ignoreCase = true) ||
+                    task.errorText.contains("Errno 7", ignoreCase = true)
 
-                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    if (task.kind == TaskKind.TORRENT) "ТОРРЕНТ · ${task.stageText}" else task.stageText,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isErr) Color(0xFFDC2626) else MaterialTheme.colorScheme.primary
+                SectionCard {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TagChip(
+                                    text = if (task.kind == TaskKind.TORRENT) "ТОРРЕНТ" else "ВИДЕО",
+                                    bg = BgSurface,
+                                    fg = Slate700
                                 )
-                                Text(
-                                    task.title,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                TagChip(
+                                    text = task.status.label,
+                                    bg = badgeBg,
+                                    fg = badgeFg
                                 )
-                            }
-                            if (isErr || task.status == TaskStatus.CANCELLED) {
-                                IconButton(onClick = { onRetryTask(task.id) }) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Повторить", tint = MaterialTheme.colorScheme.primary)
+                                if (task.container.isNotBlank() && task.kind == TaskKind.VIDEO) {
+                                    TagChip(text = task.container.uppercase())
                                 }
                             }
-                            IconButton(onClick = { onRemoveTask(task.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = Color(0xFF94A3B8))
-                            }
+                            Text(
+                                task.title,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Slate900,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Spacer(Modifier.height(6.dp))
+                        IconButton(
+                            onClick = { onRemoveTask(task.id) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = Slate400, modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    if (!isDone) {
                         LinearProgressIndicator(
                             progress = { (task.progress / 100f).coerceIn(0f, 1f) },
-                            color = if (isErr) Color(0xFFDC2626) else MaterialTheme.colorScheme.primary,
+                            color = if (isErr) Red700 else Blue600,
+                            trackColor = BgSurface,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            buildString {
-                                append("${task.progress}%")
-                                if (task.speedText.isNotBlank()) append(" · ${task.speedText}")
-                                if (task.kind == TaskKind.TORRENT && task.peers > 0) append(" · пиров: ${task.peers}")
-                            },
-                            fontSize = 11.sp,
-                            color = Color(0xFF64748B)
-                        )
-                        if (isErr && task.errorText.isNotBlank()) {
-                            Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                buildString {
+                                    append("${task.progress}%")
+                                    if (task.speedText.isNotBlank()) append(" · ${task.speedText}")
+                                    if (task.kind == TaskKind.TORRENT && task.peers > 0) append(" · пиров: ${task.peers}")
+                                },
+                                fontSize = 11.sp,
+                                color = Slate500
+                            )
+                            Text(
+                                task.stageText,
+                                fontSize = 11.sp,
+                                color = if (isErr) Red700 else Slate500,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isRunning && mihomoState.running && settings.proxyMode == "mihomo_sub") {
+                            Text(
+                                "Сервер: ${mihomoState.activeNode.take(32)}",
+                                fontSize = 10.sp,
+                                color = Green700,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (isDone) {
+                        val pathDisplay = task.savedPath.ifBlank { "Downloads/${settings.outDirName.ifBlank { "Kachaem" }}" }
+                        Surface(color = Green50, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                pathDisplay,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Green700,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onOpenFile(pathDisplay) },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Открыть", fontSize = 12.sp, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenDownloadsFolder,
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Папка", fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    if (task.status == TaskStatus.CANCELLED) {
+                        OutlinedButton(
+                            onClick = { onRetryTask(task.id) },
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Повторить", fontSize = 12.sp)
+                        }
+                    }
+
+                    if (isErr && task.errorText.isNotBlank()) {
+                        Surface(color = Red50, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 VideoDownloader.friendlyError(task.errorText),
                                 fontSize = 12.sp,
-                                color = Color(0xFF991B1B),
+                                color = Red700,
                                 maxLines = 4,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(8.dp)
                             )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(top = 4.dp)
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            OutlinedButton(
+                                onClick = { onRetryTask(task.id) },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
-                                TextButton(
-                                    onClick = { showLog = !showLog },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Повторить", fontSize = 11.sp, maxLines = 1)
+                            }
+                            if (settings.proxyMode == "mihomo_sub") {
+                                OutlinedButton(
+                                    onClick = { onSwitchServerAndRetry(task.id) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
-                                    Text(if (showLog) "Скрыть лог" else "Показать лог", fontSize = 11.sp)
-                                }
-                                if (isConnRefused && hasProxyConfigured) {
-                                    TextButton(
-                                        onClick = onDisableProxy,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                    ) {
-                                        Text("Отключить прокси", fontSize = 11.sp, color = Color(0xFFDC2626))
-                                    }
+                                    Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Другой сервер", fontSize = 11.sp, maxLines = 1)
                                 }
                             }
-                            if (showLog) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 160.dp)
-                                        .background(Color(0xFFF8FAFC), RoundedCornerShape(8.dp))
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(8.dp)
+                            if (isNetworkErr && settings.proxyMode.isNotBlank()) {
+                                TextButton(
+                                    onClick = onDisableProxy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Text(
-                                        task.errorText,
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = Color(0xFF334155)
-                                    )
+                                    Text("Откл. прокси", fontSize = 11.sp, color = Red700, maxLines = 1)
                                 }
+                            }
+                            TextButton(
+                                onClick = { showLog = !showLog },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(if (showLog) "Скрыть лог" else "Лог", fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                        if (showLog) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 150.dp)
+                                    .background(BgSurface, RoundedCornerShape(8.dp))
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    task.errorText,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Slate700
+                                )
                             }
                         }
                     }
@@ -478,6 +820,7 @@ private fun QueueTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfilesTab(
     modifier: Modifier,
@@ -489,16 +832,18 @@ private fun ProfilesTab(
     onDelete: (String) -> Unit
 ) {
     LazyColumn(
-        modifier = modifier.fillMaxSize().padding(14.dp),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Button(
                 onClick = onCreate,
                 modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(vertical = 12.dp)
             ) {
-                Icon(Icons.Default.Add, contentDescription = null)
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Создать ручной профиль", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
             }
@@ -506,63 +851,62 @@ private fun ProfilesTab(
         items(profiles, key = { it.id }) { p ->
             val selected = p.id == activeProfileId
             Card(
-                colors = CardDefaults.cardColors(containerColor = if (selected) Color(0xFFEFF6FF) else Color.White),
+                colors = CardDefaults.cardColors(containerColor = if (selected) Blue50 else Color.White),
                 shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) Blue600 else BorderLight),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                 modifier = Modifier.fillMaxWidth().clickable { onSelect(p.id) }
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(p.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                            Text(p.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)
                             Text(
                                 if (p.builtIn) "Встроенный" else "Ручной профиль",
                                 fontSize = 10.sp,
-                                color = if (p.builtIn) Color(0xFF64748B) else Color(0xFF2563EB)
+                                color = if (p.builtIn) Slate500 else Blue600
                             )
                         }
                         if (selected) {
-                            Text("Активен", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1D4ED8))
+                            TagChip("Активен", bg = Blue600, fg = Color.White)
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        buildString {
-                            if (p.audioOnly) {
-                                append("Аудио (${p.audioFormat.uppercase()})")
-                            } else {
-                                append(if (p.targetHeight > 0) "${p.targetHeight}p" else "МАКС")
-                                if (p.maxFps > 0) append(" ${p.maxFps}fps")
-                                append(" · ${p.container.uppercase()}")
-                                if (p.requireH264) append(" · H.264")
-                            }
-                            append(" · аудио: ${p.audioCodec.uppercase()}")
-                            if (p.audioBitrate > 0) append(" ${p.audioBitrate}k")
-                            if (p.maxBitrateKbps > 0) append(" · до ${p.maxBitrateKbps}k")
-                            if (p.maxFileGb > 0.0) append(" · ≤ ${p.maxFileGb} ГБ")
-                        },
-                        fontSize = 12.sp,
-                        color = Color(0xFF475569)
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (p.audioOnly) {
+                            TagChip("Аудио ${p.audioFormat.uppercase()}")
+                        } else {
+                            TagChip(if (p.targetHeight > 0) "${p.targetHeight}p" else "МАКС")
+                            if (p.maxFps > 0) TagChip("${p.maxFps}fps")
+                            TagChip(p.container.uppercase())
+                            if (p.requireH264) TagChip("H.264")
+                        }
+                        TagChip(
+                            if (p.audioBitrate > 0) "${p.audioCodec.uppercase()} ${p.audioBitrate}k"
+                            else "Аудио: ${p.audioCodec.uppercase()}"
+                        )
+                        if (p.maxBitrateKbps > 0) TagChip("≤ ${p.maxBitrateKbps}k")
+                        if (p.maxFileGb > 0.0) TagChip("≤ ${p.maxFileGb} ГБ")
+                    }
                     if (p.customArgs.isNotBlank()) {
-                        Spacer(Modifier.height(2.dp))
                         Text(
                             "Флаги: ${p.customArgs}",
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF475569),
+                            color = Slate700,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (p.notes.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(p.notes, fontSize = 11.sp, color = Color(0xFF64748B))
+                        Text(p.notes, fontSize = 11.sp, color = Slate500)
                     }
-                    Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(
                             onClick = { onEdit(p) },
@@ -571,17 +915,17 @@ private fun ProfilesTab(
                             Icon(
                                 if (p.builtIn) Icons.Default.ContentCopy else Icons.Default.Edit,
                                 contentDescription = null,
-                                modifier = Modifier.padding(end = 4.dp)
+                                modifier = Modifier.size(15.dp).padding(end = 3.dp)
                             )
-                            Text(if (p.builtIn) "Копировать как свой" else "Изменить", fontSize = 12.sp)
+                            Text(if (p.builtIn) "Копировать" else "Изменить", fontSize = 12.sp)
                         }
                         if (!p.builtIn) {
                             TextButton(
                                 onClick = { onDelete(p.id) },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
-                                Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.padding(end = 4.dp))
-                                Text("Удалить", fontSize = 12.sp, color = Color(0xFFDC2626))
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = Red700, modifier = Modifier.size(15.dp).padding(end = 3.dp))
+                                Text("Удалить", fontSize = 12.sp, color = Red700)
                             }
                         }
                     }
@@ -596,6 +940,7 @@ private fun SettingsTab(
     modifier: Modifier,
     settings: AppSettings,
     mihomoState: MihomoManager.MihomoState,
+    systemVpnActive: Boolean,
     engineUpdateStatus: String,
     isUpdatingEngine: Boolean,
     availableAppUpdate: AppUpdateInfo?,
@@ -604,188 +949,316 @@ private fun SettingsTab(
     isCheckingAppUpdate: Boolean,
     onCheckAppUpdate: () -> Unit,
     onInstallAppUpdate: () -> Unit,
+    onOpenDownloadsFolder: () -> Unit,
     onUpdate: (AppSettings) -> Unit,
     onToggleMihomo: () -> Unit,
+    onFindFastestNode: () -> Unit,
+    onSwitchMihomoNode: () -> Unit,
     onUpdateEngine: () -> Unit
 ) {
+    var showUpdateSource by remember { mutableStateOf(false) }
+
     LazyColumn(
-        modifier = modifier.fillMaxSize().padding(14.dp),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // 1. Save Folder
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Обновление приложения", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            SectionCard {
+                Text("Папка сохранения", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)
+                Surface(color = BgSurface, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        "Текущая версия: ${BuildConfig.VERSION_NAME} (код ${BuildConfig.VERSION_CODE}). Установка идёт поверх предыдущей без потери настроек.",
+                        MediaStorePublisher.getDisplayPath(settings.outDirName),
                         fontSize = 12.sp,
-                        color = Color(0xFF475569)
+                        fontFamily = FontFamily.Monospace,
+                        color = Slate700,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                     )
-                    if (appUpdateProgress in 0..100) {
-                        LinearProgressIndicator(
-                            progress = { (appUpdateProgress / 100f).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                }
+                Text(
+                    "Файлы публикуются через MediaStore и сразу видны в «Файлах» и «Галерее».",
+                    fontSize = 11.sp,
+                    color = Slate500
+                )
+                OutlinedTextField(
+                    value = settings.outDirName,
+                    onValueChange = { onUpdate(settings.copy(outDirName = it.replace("/", "").replace("\\", ""))) },
+                    label = { Text("Подпапка внутри Downloads") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = onOpenDownloadsFolder,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Открыть папку загрузок")
+                }
+            }
+        }
+
+        // 2. App Update (single progress UI — top banner hidden on Settings tab!)
+        item {
+            SectionCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Обновление приложения", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)
+                    TagChip("v${BuildConfig.VERSION_NAME} (b${BuildConfig.VERSION_CODE})", bg = BgSurface, fg = Slate700)
+                }
+                Text(
+                    "Установка выполняется поверх текущей версии без потери профилей и настроек.",
+                    fontSize = 11.sp,
+                    color = Slate500
+                )
+                if (appUpdateProgress in 0..100) {
+                    LinearProgressIndicator(
+                        progress = { (appUpdateProgress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (appUpdateStatus.isNotBlank()) {
+                    Text(appUpdateStatus, fontSize = 12.sp, color = Blue600, fontWeight = FontWeight.Medium)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onCheckAppUpdate,
+                        enabled = !isCheckingAppUpdate && appUpdateProgress !in 0..99,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                    ) {
+                        Text(if (isCheckingAppUpdate) "Проверка..." else "Проверить", maxLines = 1, softWrap = false)
                     }
-                    if (appUpdateStatus.isNotBlank()) {
-                        Text(appUpdateStatus, fontSize = 11.sp, color = Color(0xFF1D4ED8))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = onCheckAppUpdate,
-                            enabled = !isCheckingAppUpdate && appUpdateProgress !in 0..99,
+                    if (availableAppUpdate != null) {
+                        Button(
+                            onClick = onInstallAppUpdate,
+                            enabled = appUpdateProgress !in 0..99,
                             modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                         ) {
                             Text(
-                                if (isCheckingAppUpdate) "Проверка..." else "Проверить",
+                                if (appUpdateProgress in 0..99) "$appUpdateProgress%" else "Обновить ${availableAppUpdate.versionName}",
                                 maxLines = 1,
                                 softWrap = false
                             )
                         }
-                        if (availableAppUpdate != null) {
-                            Button(
-                                onClick = onInstallAppUpdate,
-                                enabled = appUpdateProgress !in 0..99,
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                            ) {
-                                Text(
-                                    if (appUpdateProgress in 0..99) "$appUpdateProgress%" else "Обновить ${availableAppUpdate.versionName}",
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
                     }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showUpdateSource = !showUpdateSource }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Источник обновлений (update.json)", fontSize = 11.sp, color = Slate500)
+                    Icon(
+                        if (showUpdateSource) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = Slate500,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                if (showUpdateSource) {
                     OutlinedTextField(
                         value = settings.updateUrl,
                         onValueChange = { onUpdate(settings.copy(updateUrl = it)) },
-                        label = { Text("Ссылка на update.json") },
+                        label = { Text("URL файла update.json") },
                         singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
         }
+
+        // 3. Network, VPN & Mihomo
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Сеть, VPN и прокси", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    val modes = listOf(
-                        "" to "Прямое соединение / системный VPN (рекомендуется)",
-                        "local" to "Локальный прокси (HTTP / SOCKS5)",
-                        "mihomo_sub" to "Подписка Mihomo (локальный порт :7890)"
+            SectionCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Сеть, VPN и Mihomo", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)
+                    TagChip(
+                        text = if (systemVpnActive) "VPN активен" else "VPN выкл.",
+                        bg = if (systemVpnActive) Blue50 else BgSurface,
+                        fg = if (systemVpnActive) Blue600 else Slate500
                     )
-                    modes.forEach { (value, title) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onUpdate(
-                                        settings.copy(
-                                            proxyMode = value,
-                                            cookieMode = if (value == "mihomo_sub") "none" else settings.cookieMode
-                                        )
+                }
+                val modes = listOf(
+                    "" to "Прямое соединение / системный VPN",
+                    "local" to "Локальный прокси (HTTP / SOCKS5)",
+                    "mihomo_sub" to "Подписка Mihomo (встроенное ядро :7890)"
+                )
+                modes.forEach { (value, title) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onUpdate(
+                                    settings.copy(
+                                        proxyMode = value,
+                                        cookieMode = if (value == "mihomo_sub") "none" else settings.cookieMode
                                     )
-                                }
-                                .padding(vertical = 2.dp)
-                        ) {
-                            RadioButton(
-                                selected = settings.proxyMode == value,
-                                onClick = {
-                                    onUpdate(
-                                        settings.copy(
-                                            proxyMode = value,
-                                            cookieMode = if (value == "mihomo_sub") "none" else settings.cookieMode
-                                        )
+                                )
+                            }
+                    ) {
+                        RadioButton(
+                            selected = settings.proxyMode == value,
+                            onClick = {
+                                onUpdate(
+                                    settings.copy(
+                                        proxyMode = value,
+                                        cookieMode = if (value == "mihomo_sub") "none" else settings.cookieMode
                                     )
-                                }
-                            )
-                            Text(title, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        }
-                    }
-
-                    if (settings.proxyMode == "local") {
-                        OutlinedTextField(
-                            value = settings.proxyUrl,
-                            onValueChange = { onUpdate(settings.copy(proxyUrl = it)) },
-                            label = { Text("Адрес прокси") },
-                            placeholder = { Text("http://127.0.0.1:7890") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         )
-                        Text(
-                            "Перед скачиванием порт проверяется: если прокси не запущен, запрос идёт напрямую/через VPN без ошибки Errno 111.",
-                            fontSize = 11.sp,
-                            color = Color(0xFF64748B)
-                        )
-                    }
-
-                    if (settings.proxyMode == "mihomo_sub") {
-                        OutlinedTextField(
-                            value = settings.subUrl,
-                            onValueChange = { onUpdate(settings.copy(subUrl = it)) },
-                            label = { Text("Ссылка на подписку Mihomo / Clash") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Автозапуск/остановка с загрузками", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                            Switch(
-                                checked = settings.autoMihomoLifecycle,
-                                onCheckedChange = { onUpdate(settings.copy(autoMihomoLifecycle = it)) }
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Фоновый поиск по кругу", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                            Switch(
-                                checked = settings.bgProxySearch,
-                                onCheckedChange = { onUpdate(settings.copy(bgProxySearch = it)) }
-                            )
-                        }
-                        Text(
-                            "Cookies принудительно отключены ради безопасности аккаунта.\nСтатус: ${mihomoState.statusText}",
-                            fontSize = 11.sp,
-                            color = Color(0xFFB45309)
-                        )
-                        OutlinedButton(onClick = onToggleMihomo) {
-                            Text(if (mihomoState.running) "Остановить Mihomo" else "Запустить Mihomo")
-                        }
+                        Text(title, fontSize = 12.sp, color = Slate900, modifier = Modifier.weight(1f))
                     }
                 }
-            }
-        }
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Общие параметры", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Вшивать метаданные", fontSize = 13.sp)
-                        Switch(checked = settings.embedMetadata, onCheckedChange = { onUpdate(settings.copy(embedMetadata = it)) })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Вшивать обложку", fontSize = 13.sp)
-                        Switch(checked = settings.embedThumbnail, onCheckedChange = { onUpdate(settings.copy(embedThumbnail = it)) })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Вшивать субтитры", fontSize = 13.sp)
-                        Switch(checked = settings.embedSubs, onCheckedChange = { onUpdate(settings.copy(embedSubs = it)) })
-                    }
+
+                if (settings.proxyMode == "local") {
                     OutlinedTextField(
-                        value = settings.customArgs,
-                        onValueChange = { onUpdate(settings.copy(customArgs = it)) },
-                        label = { Text("Общие флаги yt-dlp (для всех задач)") },
+                        value = settings.proxyUrl,
+                        onValueChange = { onUpdate(settings.copy(proxyUrl = it)) },
+                        label = { Text("Адрес прокси") },
+                        placeholder = { Text("http://127.0.0.1:7890") },
                         singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedButton(onClick = onUpdateEngine, enabled = !isUpdatingEngine) {
-                        Text(if (isUpdatingEngine) "Обновление yt-dlp..." else "Обновить yt-dlp")
+                    Text(
+                        "Если локальный порт не запущен, запрос пойдёт напрямую/через VPN без ошибки Errno 111.",
+                        fontSize = 11.sp,
+                        color = Slate500
+                    )
+                }
+
+                if (settings.proxyMode == "mihomo_sub") {
+                    OutlinedTextField(
+                        value = settings.subUrl,
+                        onValueChange = { onUpdate(settings.copy(subUrl = it)) },
+                        label = { Text("Ссылка на подписку Mihomo / Clash") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Surface(
+                        color = if (mihomoState.running) Green50 else Amber50,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                if (mihomoState.running && mihomoState.nodeCount > 0) {
+                                    "Сервер ${mihomoState.nodeIndex}/${mihomoState.nodeCount}: ${mihomoState.activeNode}"
+                                } else {
+                                    mihomoState.statusText
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (mihomoState.running) Green700 else Amber700
+                            )
+                            Text(
+                                "При ошибке потока серверы перебираются автоматически. Cookies выключены для безопасности.",
+                                fontSize = 10.sp,
+                                color = Slate700
+                            )
+                        }
                     }
-                    if (engineUpdateStatus.isNotBlank()) {
-                        Text(engineUpdateStatus, fontSize = 11.sp, color = Color(0xFF475569))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onToggleMihomo,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Text(if (mihomoState.running) "Остановить" else "Запустить", fontSize = 12.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onFindFastestNode,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Быстрый", fontSize = 12.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onSwitchMihomoNode,
+                            enabled = mihomoState.running && mihomoState.nodeCount > 1,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Автозапуск перед ссылкой и остановка", fontSize = 12.sp, color = Slate900, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = settings.autoMihomoLifecycle,
+                            onCheckedChange = { onUpdate(settings.copy(autoMihomoLifecycle = it)) }
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Автоподбор и перебор серверов", fontSize = 12.sp, color = Slate900, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = settings.bgProxySearch,
+                            onCheckedChange = { onUpdate(settings.copy(bgProxySearch = it)) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Engine & Metadata
+        item {
+            SectionCard {
+                Text("Обработка и движок", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Вшивать метаданные", fontSize = 13.sp, color = Slate900)
+                    Switch(checked = settings.embedMetadata, onCheckedChange = { onUpdate(settings.copy(embedMetadata = it)) })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Вшивать обложку", fontSize = 13.sp, color = Slate900)
+                    Switch(checked = settings.embedThumbnail, onCheckedChange = { onUpdate(settings.copy(embedThumbnail = it)) })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Вшивать субтитры", fontSize = 13.sp, color = Slate900)
+                    Switch(checked = settings.embedSubs, onCheckedChange = { onUpdate(settings.copy(embedSubs = it)) })
+                }
+                OutlinedTextField(
+                    value = settings.customArgs,
+                    onValueChange = { onUpdate(settings.copy(customArgs = it)) },
+                    label = { Text("Общие флаги yt-dlp") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = onUpdateEngine,
+                    enabled = !isUpdatingEngine,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isUpdatingEngine) "Обновление yt-dlp..." else "Обновить движок yt-dlp")
+                }
+                if (engineUpdateStatus.isNotBlank()) {
+                    Text(engineUpdateStatus, fontSize = 11.sp, color = Slate500)
                 }
             }
         }
@@ -805,64 +1278,87 @@ private fun DiagnosticsTab(
     onFixCheck: (String) -> Unit
 ) {
     LazyColumn(
-        modifier = modifier.fillMaxSize().padding(14.dp),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Проверка устройства", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text("CPU: ${hwInfo.cpuCores} ядер (${hwInfo.abis})", fontSize = 12.sp, color = Color(0xFF334155))
-                    Text("ОЗУ: ${hwInfo.totalRamGb} ГБ · Свободно: ${hwInfo.freeDiskGb} ГБ", fontSize = 12.sp, color = Color(0xFF334155))
-                    Text("Аппаратные кодеки: ${hwInfo.hwCodecs}", fontSize = 12.sp, color = Color(0xFF334155))
-                    Text("Сеть: ${hwInfo.networkType} · Энергосбережение: ${if (hwInfo.batterySaver) "ВКЛ" else "выкл."}", fontSize = 12.sp, color = Color(0xFF334155))
-                    Text(hwInfo.recHint, fontSize = 12.sp, color = Color(0xFF1D4ED8), fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onApplyHwTune, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)) {
-                            Text("Оптимально", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(onClick = onRunSelfCheck, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)) {
-                            Text("Проверить", maxLines = 1, softWrap = false)
-                        }
+            SectionCard {
+                Text("Проверка устройства", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)
+                Text("CPU: ${hwInfo.cpuCores} ядер (${hwInfo.abis})", fontSize = 12.sp, color = Slate700)
+                Text("ОЗУ: ${hwInfo.totalRamGb} ГБ · Свободно: ${hwInfo.freeDiskGb} ГБ", fontSize = 12.sp, color = Slate700)
+                Text("Аппаратные кодеки: ${hwInfo.hwCodecs}", fontSize = 12.sp, color = Slate700)
+                Text("Сеть: ${hwInfo.networkType} · Энергосбережение: ${if (hwInfo.batterySaver) "ВКЛ" else "выкл."}", fontSize = 12.sp, color = Slate700)
+                Text(hwInfo.recHint, fontSize = 12.sp, color = Blue600, fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onApplyHwTune,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Blue600)
+                    ) {
+                        Text("Оптимально", maxLines = 1, softWrap = false)
                     }
-                    OutlinedButton(onClick = onUpdateEngine, enabled = !isUpdatingEngine, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (isUpdatingEngine) "Обновление yt-dlp..." else "Обновить движок yt-dlp")
+                    OutlinedButton(
+                        onClick = onRunSelfCheck,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                    ) {
+                        Text("Проверить", maxLines = 1, softWrap = false)
                     }
-                    if (engineUpdateStatus.isNotBlank()) {
-                        Text(engineUpdateStatus, fontSize = 11.sp, color = Color(0xFF475569))
-                    }
+                }
+                OutlinedButton(
+                    onClick = onUpdateEngine,
+                    enabled = !isUpdatingEngine,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isUpdatingEngine) "Обновление yt-dlp..." else "Обновить движок yt-dlp")
+                }
+                if (engineUpdateStatus.isNotBlank()) {
+                    Text(engineUpdateStatus, fontSize = 11.sp, color = Slate500)
                 }
             }
         }
         items(checks, key = { it.id }) { c ->
-            val color = when (c.severity) {
-                CheckSeverity.OK -> Color(0xFF16A34A)
-                CheckSeverity.WARN -> Color(0xFFD97706)
-                CheckSeverity.ERROR -> Color(0xFFDC2626)
+            val fg = when (c.severity) {
+                CheckSeverity.OK -> Green700
+                CheckSeverity.WARN -> Amber700
+                CheckSeverity.ERROR -> Red700
             }
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text(c.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        Text(
-                            when (c.severity) {
-                                CheckSeverity.OK -> "OK"
-                                CheckSeverity.WARN -> "Внимание"
-                                CheckSeverity.ERROR -> "Ошибка"
-                            },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = color
-                        )
-                    }
-                    Text(c.detail, fontSize = 12.sp, color = Color(0xFF334155))
-                    Text(c.fixInstruction, fontSize = 11.sp, color = Color(0xFF64748B))
-                    if (c.fixAction.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        OutlinedButton(onClick = { onFixCheck(c.fixAction) }) {
-                            Text("Исправить")
-                        }
+            val bg = when (c.severity) {
+                CheckSeverity.OK -> Green50
+                CheckSeverity.WARN -> Amber50
+                CheckSeverity.ERROR -> Red50
+            }
+            SectionCard {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(c.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Slate900, modifier = Modifier.weight(1f))
+                    TagChip(
+                        text = when (c.severity) {
+                            CheckSeverity.OK -> "OK"
+                            CheckSeverity.WARN -> "Внимание"
+                            CheckSeverity.ERROR -> "Ошибка"
+                        },
+                        bg = bg,
+                        fg = fg
+                    )
+                }
+                Text(c.detail, fontSize = 12.sp, color = Slate700)
+                Text(c.fixInstruction, fontSize = 11.sp, color = Slate500)
+                if (c.fixAction.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { onFixCheck(c.fixAction) },
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("Исправить", fontSize = 12.sp)
                     }
                 }
             }
