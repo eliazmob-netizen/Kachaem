@@ -83,6 +83,9 @@ object VideoDownloader {
         if (text.contains("Failed to extract any player response", ignoreCase = true)) {
             return "Не удалось получить данные видео. Проверьте Mihomo/VPN и нажмите «Обновить yt-dlp» в разделе «Проверка»."
         }
+        if (text.contains("UNEXPECTED_EOF_WHILE_READING", ignoreCase = true) || text.contains("SSLError", ignoreCase = true) || text.contains("TLS", ignoreCase = true)) {
+            return "Соединение оборвано при TLS/SSL (блокировка провайдера или нерабочий узел). Включите Mihomo или системный VPN и нажмите «Другой сервер»."
+        }
         if (text.contains("Video unavailable", ignoreCase = true) || text.contains("Private video", ignoreCase = true)) {
             return "Видео недоступно, удалено или имеет ограниченный доступ."
         }
@@ -125,11 +128,12 @@ object VideoDownloader {
         ).any { text.contains(it) }
     }
 
-    private fun applyNetworkFlags(req: YoutubeDLRequest, settings: AppSettings) {
+    private fun applyNetworkFlags(req: YoutubeDLRequest, settings: AppSettings, fastFailover: Boolean = false) {
         req.addOption("--force-ipv4")
-        req.addOption("--socket-timeout", "20")
-        req.addOption("--retries", "2")
-        req.addOption("--extractor-retries", "1")
+        req.addOption("--geo-bypass")
+        req.addOption("--socket-timeout", if (fastFailover) "12" else "20")
+        req.addOption("--retries", if (fastFailover) "1" else "2")
+        req.addOption("--extractor-retries", if (fastFailover) "0" else "1")
         // Omit --proxy completely when blank/null; passing an empty string breaks argv in yt-dlp.
         val proxy = MihomoManager.activeProxyUrl(settings)
         if (!proxy.isNullOrBlank()) {
@@ -160,8 +164,10 @@ object VideoDownloader {
         val canCycleMihomo = settings.proxyMode == "mihomo_sub" && MihomoManager.activeProxyUrl(settings) != null
         val maxAttempts = if (canCycleMihomo) MihomoManager.maxFailoverAttempts() else 1
         var lastErrorRaw = ""
+        var triedCount = 0
 
         for (attempt in 1..maxAttempts) {
+            triedCount = attempt
             if (canCycleMihomo) {
                 val st = MihomoManager.state.value
                 val nodeShort = st.activeNode.take(28)
@@ -171,7 +177,7 @@ object VideoDownloader {
             val req = YoutubeDLRequest(url).apply {
                 addOption("--dump-single-json")
                 addOption("--no-playlist")
-                applyNetworkFlags(this, settings)
+                applyNetworkFlags(this, settings, fastFailover = canCycleMihomo)
             }
 
             val resp = try {
@@ -181,11 +187,12 @@ object VideoDownloader {
                 if (canCycleMihomo && attempt < maxAttempts && isFailoverEligibleError(lastErrorRaw)) {
                     val nextNode = MihomoManager.switchToNextNode("поиск рабочего потока")
                     if (nextNode != null) {
-                        onStatus?.invoke("Сервер не подошёл → пробую ${nextNode.take(28)}")
+                        onStatus?.invoke("Смена сервера ($attempt/$maxAttempts) → ${nextNode.take(26)}")
                         continue
                     }
                 }
-                return@withContext ProbeResult(url, emptyList(), friendlyError(lastErrorRaw))
+                val prefix = if (canCycleMihomo && triedCount > 1) "Перебрано $triedCount серв. Mihomo. " else ""
+                return@withContext ProbeResult(url, emptyList(), prefix + friendlyError(lastErrorRaw))
             }
 
             val json = runCatching { JSONObject(resp.out) }.getOrNull()
@@ -194,11 +201,12 @@ object VideoDownloader {
                 if (canCycleMihomo && attempt < maxAttempts && isFailoverEligibleError(lastErrorRaw)) {
                     val nextNode = MihomoManager.switchToNextNode("ошибка разбора")
                     if (nextNode != null) {
-                        onStatus?.invoke("Сервер не подошёл → пробую ${nextNode.take(28)}")
+                        onStatus?.invoke("Смена сервера ($attempt/$maxAttempts) → ${nextNode.take(26)}")
                         continue
                     }
                 }
-                return@withContext ProbeResult(url, emptyList(), friendlyError(lastErrorRaw))
+                val prefix = if (canCycleMihomo && triedCount > 1) "Перебрано $triedCount серв. Mihomo. " else ""
+                return@withContext ProbeResult(url, emptyList(), prefix + friendlyError(lastErrorRaw))
             }
 
             if (canCycleMihomo) {
@@ -228,7 +236,8 @@ object VideoDownloader {
             return@withContext ProbeResult(title, out)
         }
 
-        ProbeResult(url, emptyList(), friendlyError(lastErrorRaw.ifBlank { "Ни один сервер Mihomo не ответил для этого видео." }))
+        val prefix = if (canCycleMihomo && triedCount > 1) "Перебрано $triedCount серв. Mihomo. " else ""
+        ProbeResult(url, emptyList(), prefix + friendlyError(lastErrorRaw.ifBlank { "Ни один сервер Mihomo не ответил для этого видео." }))
     }
 
     suspend fun download(
@@ -261,7 +270,7 @@ object VideoDownloader {
                     addOption("--no-playlist")
                     addOption("-N", settings.fragments.toString())
                     addOption("-o", "${stageDir.absolutePath}/%(title).120s.%(ext)s")
-                    applyNetworkFlags(this, settings)
+                    applyNetworkFlags(this, settings, fastFailover = false)
 
                     if (profile.audioOnly) {
                         val fmt = when {

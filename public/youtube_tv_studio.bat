@@ -1,5 +1,5 @@
 @echo off
-title Kachaem 2.7
+title Kachaem 2.8
 set "SELF=%~f0"
 set "ERR_LOG=%~dp0youtube_tv_studio_error.log"
 set "TMP_PS1=%TEMP%\yt_tv_studio_%RANDOM%%RANDOM%.ps1"
@@ -41,10 +41,10 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
-$script:platformVersion = "2026.6"
-$script:appVersion = "2.7"
-$script:engineVersion = "v3.33"
-$script:androidVersion = "1.5"
+$script:platformVersion = "2026.7"
+$script:appVersion = "2.8"
+$script:engineVersion = "v3.34"
+$script:androidVersion = "1.6"
 $script:mihomoAutoStarted = $false
 $script:appIconPath = ""
 $script:hwInfo = $null
@@ -1464,7 +1464,7 @@ function Start-DownloadJob($item, $cfg, $prof) {
 $xamlString = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Качаем 2.7"
+        Title="Качаем 2.8"
         Width="1220" Height="780" MinWidth="980" MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="#F4F6FA"
@@ -1579,7 +1579,7 @@ $xamlString = @'
       <DockPanel Margin="14,18">
         <StackPanel DockPanel.Dock="Top" Margin="10,0,10,18">
           <TextBlock Text="Качаем" FontSize="18" FontWeight="Bold" Foreground="#0F172A"/>
-          <TextBlock Text="Windows 2.7 · CLI v3.33 · APK 1.5" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
+          <TextBlock Text="Windows 2.8 · CLI v3.34 · APK 1.6" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
         </StackPanel>
 
         <Border DockPanel.Dock="Bottom" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="8,12,8,0">
@@ -2034,7 +2034,7 @@ $xamlString = @'
           <StackPanel x:Name="PageSettings" Visibility="Collapsed">
             <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
               <StackPanel>
-                <TextBlock Text="Основные параметры (общие с youtube_tv_downloader.bat v3.33)" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12"/>
+                <TextBlock Text="Основные параметры (общие с youtube_tv_downloader.bat v3.34)" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12"/>
                 <Grid Margin="0,0,0,10">
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="2*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="14"/><ColumnDefinition Width="1.4*"/>
@@ -2290,7 +2290,7 @@ $xamlString = @'
             <Border Style="{StaticResource CardBorder}">
               <StackPanel>
                 <TextBlock Text="Ярлык с иконкой и совместимость" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,8"/>
-                <TextBlock Text="Создайте ярлык «Качаем» на рабочем столе — ему автоматически назначается выбранная иконка #5 «Буква К» (tools\kachaem.ico) вместо стандартного значка .bat. Настройки едины с youtube_tv_downloader.bat v3.33 и Android 1.5." Foreground="#64748B" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                <TextBlock Text="Создайте ярлык «Качаем» на рабочем столе — ему автоматически назначается выбранная иконка #5 «Буква К» (tools\kachaem.ico) вместо стандартного значка .bat. Настройки едины с youtube_tv_downloader.bat v3.34 и Android 1.6." Foreground="#64748B" TextWrapping="Wrap" Margin="0,0,0,12"/>
                 <StackPanel Orientation="Horizontal">
                   <Button x:Name="BtnCreateShortcut" Content="Создать ярлык «Качаем»" Style="{StaticResource SecondaryBtn}" Margin="0,0,10,0"/>
                   <Button x:Name="BtnOpenToolsDir" Content="Открыть папку tools" Style="{StaticResource SecondaryBtn}"/>
@@ -2305,7 +2305,7 @@ $xamlString = @'
       <Border Grid.Row="2" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="24,0">
         <DockPanel>
           <TextBlock x:Name="FooterStatus" Text="Готово" Foreground="#475569" FontSize="12" VerticalAlignment="Center"/>
-          <TextBlock x:Name="FooterVersion" DockPanel.Dock="Right" Text="Качаем 2.7 · CLI v3.33 · Android 1.5" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+          <TextBlock x:Name="FooterVersion" DockPanel.Dock="Right" Text="Качаем 2.8 · CLI v3.34 · Android 1.6" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
         </DockPanel>
       </Border>
     </Grid>
@@ -3378,7 +3378,7 @@ function Start-TvRepair([string]$mode) {
         $ws = New-Object -ComObject WScript.Shell
         $sc = $ws.CreateShortcut($lnkPath)
         $sc.TargetPath = $env:SELF; $sc.WorkingDirectory = $script:scriptDir
-        $sc.WindowStyle = 7; $sc.Description = "Качаем 2.7 (Windows)"
+        $sc.WindowStyle = 7; $sc.Description = "Качаем 2.8 (Windows)"
         if ($script:appIconPath -and (Test-Path -LiteralPath $script:appIconPath)) {
             $sc.IconLocation = "$($script:appIconPath),0"
         }

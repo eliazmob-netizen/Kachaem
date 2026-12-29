@@ -35,6 +35,8 @@ import com.kachaem.app.data.TaskKind
 import com.kachaem.app.data.TaskStatus
 import com.kachaem.app.service.DownloadForegroundService
 import com.kachaem.app.service.QueueStore
+import com.kachaem.app.service.UpdateDownloadService
+import com.kachaem.app.service.UpdateStateStore
 import com.kachaem.app.ui.IncomingPayload
 import com.kachaem.app.ui.KachaemTheme
 import com.kachaem.app.ui.MainScreen
@@ -56,9 +58,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val apk = pendingApkFile
+        val apk = pendingApkFile ?: UpdateStateStore.state.value.readyFile
         if (apk != null && apk.exists() && AppUpdater.canInstallPackages(this)) {
             pendingApkFile = null
+            UpdateStateStore.clearReadyFile()
             AppUpdater.installApk(this, apk)
         }
     }
@@ -99,11 +102,23 @@ class MainActivity : ComponentActivity() {
                 var isUpdatingEngine by remember { mutableStateOf(false) }
                 var systemVpnActive by remember { mutableStateOf(MihomoManager.isSystemVpnActive(this)) }
 
-                // Simple app self-updater state
+                // Background-safe app self-updater state (survives minimization & rotation)
                 var availableAppUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
                 var appUpdateStatus by remember { mutableStateOf("") }
-                var appUpdateProgress by remember { mutableStateOf(-1) }
+                val bgUpdateState by UpdateStateStore.state.collectAsState()
                 var isCheckingAppUpdate by remember { mutableStateOf(false) }
+
+                LaunchedEffect(bgUpdateState.readyFile) {
+                    val file = bgUpdateState.readyFile
+                    if (file != null && file.exists() && !AppUpdater.canInstallPackages(this@MainActivity)) {
+                        pendingApkFile = file
+                        appUpdateStatus = "Разрешите установку из «Качаем» — установка запустится сама."
+                        AppUpdater.openInstallPermissionSettings(this@MainActivity)
+                    }
+                }
+
+                val effectiveUpdateProgress = if (bgUpdateState.running) bgUpdateState.progress else -1
+                val effectiveUpdateStatus = if (bgUpdateState.statusText.isNotBlank()) bgUpdateState.statusText else appUpdateStatus
 
                 fun checkAppUpdate(silent: Boolean) {
                     if (isCheckingAppUpdate) return
@@ -129,31 +144,8 @@ class MainActivity : ComponentActivity() {
 
                 fun downloadAndInstallAppUpdate() {
                     val info = availableAppUpdate ?: return
-                    if (appUpdateProgress in 0..99) return
-                    appUpdateProgress = 0
-                    appUpdateStatus = "Скачиваю версию ${info.versionName}..."
-                    lifecycleScope.launch {
-                        val res = AppUpdater.downloadApk(this@MainActivity, info) { pct ->
-                            appUpdateProgress = pct
-                            appUpdateStatus = "Скачиваю ${info.versionName}: $pct%"
-                        }
-                        res.onSuccess { file ->
-                            appUpdateProgress = -1
-                            if (!AppUpdater.canInstallPackages(this@MainActivity)) {
-                                pendingApkFile = file
-                                appUpdateStatus = "Разрешите установку из «Качаем» — установка запустится сама."
-                                AppUpdater.openInstallPermissionSettings(this@MainActivity)
-                            } else {
-                                appUpdateStatus = "Открываю установщик..."
-                                AppUpdater.installApk(this@MainActivity, file).onFailure { err ->
-                                    appUpdateStatus = "Ошибка запуска установщика: ${err.message}"
-                                }
-                            }
-                        }.onFailure { err ->
-                            appUpdateProgress = -1
-                            appUpdateStatus = "Ошибка загрузки: ${err.message}"
-                        }
-                    }
+                    if (bgUpdateState.running) return
+                    UpdateDownloadService.start(this@MainActivity, info)
                 }
 
                 fun refreshDiagnostics(s: AppSettings = settings) {
@@ -201,11 +193,12 @@ class MainActivity : ComponentActivity() {
                     engineUpdateStatus = engineUpdateStatus,
                     isUpdatingEngine = isUpdatingEngine,
                     availableAppUpdate = availableAppUpdate,
-                    appUpdateStatus = appUpdateStatus,
-                    appUpdateProgress = appUpdateProgress,
+                    appUpdateStatus = effectiveUpdateStatus,
+                    appUpdateProgress = effectiveUpdateProgress,
                     isCheckingAppUpdate = isCheckingAppUpdate,
                     onCheckAppUpdate = { checkAppUpdate(silent = false) },
                     onInstallAppUpdate = { downloadAndInstallAppUpdate() },
+                    onReadMihomoLog = { MihomoManager.readLogTail(this) },
                     onAddLink = { link -> inspectIncoming(link, settings) },
                     onStartStaged = {
                         QueueStore.startAllStaged()
@@ -353,6 +346,13 @@ class MainActivity : ComponentActivity() {
                         payload = payload,
                         profiles = profiles,
                         initialProfileId = settings.activeProfile,
+                        showSwitchServer = settings.proxyMode == "mihomo_sub" && payload.kind == TaskKind.VIDEO,
+                        onRetry = {
+                            inspectIncoming(payload.source, settings, switchServerFirst = false)
+                        },
+                        onSwitchServerAndRetry = {
+                            inspectIncoming(payload.source, settings, switchServerFirst = true)
+                        },
                         onDismiss = { pendingShare.value = null },
                         onConfirm = { profId, container, videoMode, audioCodec, audioBitrate, fmtId, selTorrentFiles, startNow ->
                             val task = DownloadTask(
@@ -389,6 +389,20 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val readyApkPath = intent.getStringExtra(UpdateDownloadService.EXTRA_INSTALL_READY)
+        if (!readyApkPath.isNullOrBlank()) {
+            val f = File(readyApkPath)
+            if (f.exists()) {
+                if (AppUpdater.canInstallPackages(this)) {
+                    UpdateStateStore.clearReadyFile()
+                    AppUpdater.installApk(this, f)
+                } else {
+                    pendingApkFile = f
+                    AppUpdater.openInstallPermissionSettings(this)
+                }
+            }
+            return
+        }
         val action = intent.action ?: return
         val settings = repo.loadSettings()
 
@@ -442,13 +456,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun inspectIncoming(source: String, settings: AppSettings) {
+    private fun inspectIncoming(source: String, settings: AppSettings, switchServerFirst: Boolean = false) {
         val isTorrent = source.startsWith("magnet:", ignoreCase = true) || source.endsWith(".torrent", true)
         pendingShare.value = IncomingPayload(
             source = source,
             kind = if (isTorrent) TaskKind.TORRENT else TaskKind.VIDEO,
             loading = true,
-            title = if (isTorrent) "Чтение метаданных торрента..." else "Чтение потоков видео..."
+            loadingStatus = if (isTorrent) "Чтение метаданных торрента..." else "Подготовка соединения...",
+            title = source
         )
         lifecycleScope.launch {
             if (isTorrent) {
@@ -461,35 +476,59 @@ class MainActivity : ComponentActivity() {
                     torrentFiles = files
                 )
             } else {
-                val needsMihomo = settings.proxyMode == "mihomo_sub" && settings.subUrl.isNotBlank()
-                if (needsMihomo) {
-                    pendingShare.value = IncomingPayload(
-                        source = source,
-                        kind = TaskKind.VIDEO,
-                        loading = true,
-                        title = "Запуск Mihomo и подбор сервера..."
+                val wantsMihomo = settings.proxyMode == "mihomo_sub"
+                val updateStatus: (String) -> Unit = { st ->
+                    runOnUiThread {
+                        val cur = pendingShare.value
+                        if (cur != null && cur.loading && cur.source == source) {
+                            pendingShare.value = cur.copy(loadingStatus = st)
+                        }
+                    }
+                }
+                if (wantsMihomo) {
+                    if (settings.subUrl.isBlank()) {
+                        pendingShare.value = IncomingPayload(
+                            source = source,
+                            kind = TaskKind.VIDEO,
+                            loading = false,
+                            title = source,
+                            errorMessage = "Не указана ссылка на подписку Mihomo / Clash. Откройте «Настройки» → «Сеть, VPN и Mihomo» или переключитесь на системный VPN."
+                        )
+                        return@launch
+                    }
+                    updateStatus("Запуск Mihomo и проверка серверов...")
+                    val started = MihomoManager.acquireForWork(
+                        context = this@MainActivity,
+                        settings = settings,
+                        onStatus = updateStatus
                     )
-                    MihomoManager.acquireForWork(this@MainActivity, settings)
-                    pendingShare.value = IncomingPayload(
-                        source = source,
-                        kind = TaskKind.VIDEO,
-                        loading = true,
-                        title = "Чтение потоков видео..."
-                    )
+                    if (!started) {
+                        val mihomoErr = MihomoManager.state.value.lastError.ifBlank {
+                            MihomoManager.state.value.statusText
+                        }
+                        pendingShare.value = IncomingPayload(
+                            source = source,
+                            kind = TaskKind.VIDEO,
+                            loading = false,
+                            title = source,
+                            errorMessage = "Mihomo не запустился: $mihomoErr\nОткройте «Настройки» → «Лог Mihomo» для подробностей."
+                        )
+                        return@launch
+                    }
+                    if (switchServerFirst) {
+                        val nextNode = MihomoManager.switchToNextNode("повтор вручную")
+                        if (nextNode != null) {
+                            updateStatus("Переключаюсь на сервер ${nextNode.take(26)}...")
+                        }
+                    }
                 }
                 try {
+                    updateStatus("Чтение потоков видео...")
                     val probe = VideoDownloader.probeUrl(
                         context = this@MainActivity,
                         url = source,
                         settings = settings,
-                        onStatus = { statusText ->
-                            runOnUiThread {
-                                val current = pendingShare.value
-                                if (current != null && current.loading && current.source == source) {
-                                    pendingShare.value = current.copy(title = statusText)
-                                }
-                            }
-                        }
+                        onStatus = updateStatus
                     )
                     pendingShare.value = IncomingPayload(
                         source = source,
@@ -500,7 +539,7 @@ class MainActivity : ComponentActivity() {
                         errorMessage = probe.errorMessage
                     )
                 } finally {
-                    if (needsMihomo) {
+                    if (wantsMihomo) {
                         MihomoManager.releaseAfterWork(settings)
                     }
                 }

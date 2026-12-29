@@ -115,23 +115,32 @@ object SelfCheckManager {
         // 7. Proxy / Mihomo reachability & cookies protection
         if (settings.proxyMode == "mihomo_sub") {
             val subOk = settings.subUrl.isNotBlank()
+            val binOk = MihomoManager.findMihomoBinary(context) != null
+            val lastErr = MihomoManager.state.value.lastError
             val ckSafe = settings.cookieMode == "none"
             items.add(
                 SelfCheckItem(
                     id = "mihomo",
-                    name = "Mihomo (порт 127.0.0.1:7890)",
-                    severity = if (proxyReachable || mihomoRunning) CheckSeverity.OK else CheckSeverity.WARN,
+                    name = "Встроенный Mihomo (:7890)",
+                    severity = when {
+                        !binOk || !subOk -> CheckSeverity.ERROR
+                        lastErr.isNotBlank() -> CheckSeverity.ERROR
+                        proxyReachable || mihomoRunning -> CheckSeverity.OK
+                        else -> CheckSeverity.OK
+                    },
                     detail = when {
-                        proxyReachable || mihomoRunning -> "Локальный прокси отвечает на :7890"
-                        !subOk -> "Порт :7890 не запущен и ссылка подписки пуста — работа напрямую/через VPN"
-                        else -> "На Android нет процесса на :7890 — работа напрямую/через системный VPN"
+                        !binOk -> "В APK отсутствует ядро libmihomo.so"
+                        !subOk -> "Не указана ссылка на подписку Mihomo / Clash"
+                        lastErr.isNotBlank() -> lastErr.take(180)
+                        proxyReachable || mihomoRunning -> "Запущен (${MihomoManager.state.value.activeNode})"
+                        else -> "Готов к автозапуску при открытии ссылки"
                     },
-                    fixInstruction = if (proxyReachable || mihomoRunning) {
-                        "Трафик идёт через локальный Mihomo."
-                    } else {
-                        "Чтобы избежать ошибки Errno 111, закрытый порт обходится автоматически. Нажмите «Исправить», чтобы выключить режим прокси."
+                    fixInstruction = when {
+                        !subOk -> "Укажите ссылку на Clash/Mihomo YAML подписку в «Настройках»."
+                        lastErr.isNotBlank() -> "Проверьте формат подписки (нужен Clash YAML) и откройте «Лог Mihomo» в «Настройках»."
+                        else -> "Запустится автоматически перед чтением ссылки и переберёт серверы до рабочего."
                     },
-                    fixAction = if (proxyReachable || mihomoRunning) "" else "proxy_off"
+                    fixAction = if (lastErr.isNotBlank()) "proxy_off" else ""
                 )
             )
             items.add(

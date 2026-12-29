@@ -1,5 +1,6 @@
 package com.kachaem.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +12,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,6 +63,7 @@ data class IncomingPayload(
     val source: String,
     val kind: TaskKind,
     val loading: Boolean = true,
+    val loadingStatus: String = "Анализ ссылки...",
     val title: String = "Анализ ссылки...",
     val streams: List<StreamOption> = emptyList(),
     val torrentFiles: List<TorrentFileItem> = emptyList(),
@@ -67,6 +75,9 @@ fun ShareSheetDialog(
     payload: IncomingPayload,
     profiles: List<ProfileItem>,
     initialProfileId: String,
+    showSwitchServer: Boolean = false,
+    onRetry: (() -> Unit)? = null,
+    onSwitchServerAndRetry: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (
         profileId: String,
@@ -107,19 +118,21 @@ fun ShareSheetDialog(
             tonalElevation = 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 16.dp)
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
+            Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = if (payload.kind == TaskKind.TORRENT) "Торрент (Android)" else "Ссылка на видео",
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
                     text = payload.title,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF0F172A),
                     maxLines = 2,
@@ -130,21 +143,26 @@ fun ShareSheetDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp)
+                        .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
                 ) {
                     if (payload.loading) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CircularProgressIndicator(strokeWidth = 2.5.dp)
-                            Spacer(Modifier.padding(6.dp))
+                            CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(12.dp))
                             Text(
-                                if (payload.kind == TaskKind.TORRENT) "Читаю список файлов торрента..." else "Получаю доступные потоки...",
-                                fontSize = 13.sp,
-                                color = Color(0xFF475569)
+                                payload.loadingStatus.ifBlank {
+                                    if (payload.kind == TaskKind.TORRENT) "Читаю список файлов торрента..." else "Получаю доступные потоки..."
+                                },
+                                fontSize = 12.sp,
+                                color = Color(0xFF475569),
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                         }
                     } else if (payload.kind == TaskKind.TORRENT) {
@@ -189,24 +207,62 @@ fun ShareSheetDialog(
                         }
                     } else {
                         if (!payload.errorMessage.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(Color(0xFFFEF2F2), RoundedCornerShape(10.dp))
-                                    .padding(10.dp)
+                            Surface(
+                                color = Color(0xFFFEF2F2),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, Color(0xFFFECACA)),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     Text(
                                         "Не удалось прочитать потоки",
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Bold,
                                         color = Color(0xFFDC2626)
                                     )
-                                    Text(
-                                        payload.errorMessage,
-                                        fontSize = 11.sp,
-                                        color = Color(0xFF7F1D1D)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 100.dp)
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        Text(
+                                            payload.errorMessage,
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF7F1D1D)
+                                        )
+                                    }
+                                    if (onRetry != null || (showSwitchServer && onSwitchServerAndRetry != null)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (onRetry != null) {
+                                                OutlinedButton(
+                                                    onClick = onRetry,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Повторить", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                            if (showSwitchServer && onSwitchServerAndRetry != null) {
+                                                OutlinedButton(
+                                                    onClick = onSwitchServerAndRetry,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Другой сервер", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
@@ -273,14 +329,15 @@ fun ShareSheetDialog(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = {
                         val selFiles = fileChecked.filter { it.value }.keys.sorted()
                         onConfirm(profileId, container, videoMode.id, audioCodec.id, audioBitrate, selectedStreamId, selFiles, true)
                     },
                     enabled = !payload.loading,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -297,7 +354,8 @@ fun ShareSheetDialog(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Отмена", maxLines = 1, softWrap = false)
@@ -309,7 +367,8 @@ fun ShareSheetDialog(
                                 onConfirm(profileId, container, videoMode.id, audioCodec.id, audioBitrate, selectedStreamId, emptyList(), false)
                             },
                             enabled = !payload.loading,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("В пакет", maxLines = 1, softWrap = false)

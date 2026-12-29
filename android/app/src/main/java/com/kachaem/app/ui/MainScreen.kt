@@ -125,6 +125,7 @@ fun MainScreen(
     isCheckingAppUpdate: Boolean,
     onCheckAppUpdate: () -> Unit,
     onInstallAppUpdate: () -> Unit,
+    onReadMihomoLog: () -> String = { "" },
     onAddLink: (String) -> Unit,
     onStartStaged: () -> Unit,
     onRetryTask: (String) -> Unit,
@@ -380,6 +381,7 @@ fun MainScreen(
                 isCheckingAppUpdate = isCheckingAppUpdate,
                 onCheckAppUpdate = onCheckAppUpdate,
                 onInstallAppUpdate = onInstallAppUpdate,
+                onReadMihomoLog = onReadMihomoLog,
                 onOpenDownloadsFolder = onOpenDownloadsFolder,
                 onUpdate = onUpdateSettings,
                 onToggleMihomo = onToggleMihomo,
@@ -949,6 +951,7 @@ private fun SettingsTab(
     isCheckingAppUpdate: Boolean,
     onCheckAppUpdate: () -> Unit,
     onInstallAppUpdate: () -> Unit,
+    onReadMihomoLog: () -> String,
     onOpenDownloadsFolder: () -> Unit,
     onUpdate: (AppSettings) -> Unit,
     onToggleMihomo: () -> Unit,
@@ -957,6 +960,8 @@ private fun SettingsTab(
     onUpdateEngine: () -> Unit
 ) {
     var showUpdateSource by remember { mutableStateOf(false) }
+    var showMihomoLog by remember { mutableStateOf(false) }
+    var mihomoLogText by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -1157,20 +1162,31 @@ private fun SettingsTab(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Surface(
-                        color = if (mihomoState.running) Green50 else Amber50,
+                        color = when {
+                            mihomoState.lastError.isNotBlank() -> Red50
+                            mihomoState.running -> Green50
+                            else -> Amber50
+                        },
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                if (mihomoState.running && mihomoState.nodeCount > 0) {
-                                    "Сервер ${mihomoState.nodeIndex}/${mihomoState.nodeCount}: ${mihomoState.activeNode}"
-                                } else {
-                                    mihomoState.statusText
+                                when {
+                                    mihomoState.lastError.isNotBlank() -> mihomoState.lastError
+                                    mihomoState.running && mihomoState.nodeCount > 0 -> {
+                                        val okPart = if (mihomoState.workingCount > 0) " (раб. ${mihomoState.workingCount})" else ""
+                                        "Сервер ${mihomoState.nodeIndex}/${mihomoState.nodeCount}$okPart: ${mihomoState.activeNode}"
+                                    }
+                                    else -> mihomoState.statusText
                                 },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (mihomoState.running) Green700 else Amber700
+                                color = when {
+                                    mihomoState.lastError.isNotBlank() -> Red700
+                                    mihomoState.running -> Green700
+                                    else -> Amber700
+                                }
                             )
                             Text(
                                 "При ошибке потока серверы перебираются автоматически. Cookies выключены для безопасности.",
@@ -1220,6 +1236,48 @@ private fun SettingsTab(
                             checked = settings.bgProxySearch,
                             onCheckedChange = { onUpdate(settings.copy(bgProxySearch = it)) }
                         )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showMihomoLog = !showMihomoLog
+                                if (showMihomoLog) mihomoLogText = onReadMihomoLog()
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Лог Mihomo (диагностика подключения)", fontSize = 11.sp, color = Slate500)
+                        Icon(
+                            if (showMihomoLog) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = Slate500,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (showMihomoLog) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                                .background(BgSurface, RoundedCornerShape(8.dp))
+                                .verticalScroll(rememberScrollState())
+                                .padding(8.dp)
+                        ) {
+                            Text(
+                                mihomoLogText.ifBlank { "Лог пуст. Попробуйте нажать «Запустить»." },
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Slate700
+                            )
+                        }
+                        TextButton(
+                            onClick = { mihomoLogText = onReadMihomoLog() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("Обновить лог", fontSize = 11.sp)
+                        }
                     }
                 }
             }

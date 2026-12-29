@@ -1,10 +1,10 @@
 package com.kachaem.app.data
 
 object AppVersions {
-    const val PLATFORM_VERSION = "2026.6"
-    const val ANDROID_VERSION = "1.5"
-    const val WINDOWS_VERSION = "2.7"
-    const val CLI_VERSION = "v3.33"
+    const val PLATFORM_VERSION = "2026.7"
+    const val ANDROID_VERSION = "1.6"
+    const val WINDOWS_VERSION = "2.8"
+    const val CLI_VERSION = "v3.34"
 }
 
 enum class AudioCodec(val id: String, val label: String) {
