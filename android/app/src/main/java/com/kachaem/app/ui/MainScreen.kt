@@ -751,7 +751,7 @@ private fun SettingsTab(
                             color = Color(0xFFB45309)
                         )
                         OutlinedButton(onClick = onToggleMihomo) {
-                            Text("Проверить порт :7890")
+                            Text(if (mihomoState.running) "Остановить Mihomo" else "Запустить Mihomo")
                         }
                     }
                 }

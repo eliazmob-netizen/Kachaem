@@ -65,20 +65,23 @@ object VideoDownloader {
     fun friendlyError(raw: String): String {
         val text = raw.trim()
         if (text.isBlank()) return "Неизвестная ошибка загрузки."
+        if (text.contains("No address associated with hostname", ignoreCase = true) || text.contains("Errno 7", ignoreCase = true)) {
+            return "Не удаётся найти адрес сервера (DNS / Errno 7). Включите подписку Mihomo в «Настройках» или системный VPN — на мобильном интернете YouTube может быть недоступен напрямую."
+        }
         if (text.contains("Connection refused", ignoreCase = true) || text.contains("Errno 111", ignoreCase = true)) {
-            return "Соединение отклонено (Errno 111). Проверьте, не включён ли нерабочий локальный прокси/Mihomo (:7890). Попробуйте отключить прокси в «Настройках» или проверить системный VPN."
+            return "Соединение отклонено (Errno 111). Проверьте, запущен ли Mihomo / локальный прокси, или отключите прокси в «Настройках»."
         }
         if (text.contains("Name or service not known", ignoreCase = true) || text.contains("Temporary failure in name resolution", ignoreCase = true)) {
-            return "Не удалось разрешить адрес сайта (DNS). Проверьте интернет или VPN."
+            return "Ошибка DNS. Проверьте интернет, VPN или подписку Mihomo."
         }
         if (text.contains("timed out", ignoreCase = true)) {
-            return "Истекло время ожидания ответа от сервера. Повторите попытку или проверьте VPN/прокси."
+            return "Истекло время ожидания ответа. Повторите попытку или переключите сервер Mihomo/VPN."
         }
         if (text.contains("Sign in to confirm", ignoreCase = true) || text.contains("not a bot", ignoreCase = true)) {
-            return "YouTube требует подтверждение или смену IP. Смените сервер VPN или обновите yt-dlp в разделе «Проверка»."
+            return "YouTube требует смену IP. Перезапустите Mihomo (подберётся другой сервер) или обновите yt-dlp в «Проверке»."
         }
         if (text.contains("Failed to extract any player response", ignoreCase = true)) {
-            return "Не удалось получить данные видео. Нажмите «Обновить yt-dlp» в разделе «Проверка» и проверьте соединение/VPN."
+            return "Не удалось получить данные видео. Проверьте Mihomo/VPN и нажмите «Обновить yt-dlp» в разделе «Проверка»."
         }
         if (text.contains("Video unavailable", ignoreCase = true) || text.contains("Private video", ignoreCase = true)) {
             return "Видео недоступно, удалено или имеет ограниченный доступ."
@@ -92,12 +95,12 @@ object VideoDownloader {
         req.addOption("--socket-timeout", "20")
         req.addOption("--retries", "3")
         req.addOption("--extractor-retries", "2")
+        // IMPORTANT: never pass addOption("--proxy", "") in youtubedl-android!
+        // Empty string values are dropped when building argv, causing yt-dlp to consume
+        // the next flag (-f) as the proxy value and treat the format string as a URL.
         val proxy = MihomoManager.activeProxyUrl(settings)
-        if (proxy != null) {
+        if (!proxy.isNullOrBlank()) {
             req.addOption("--proxy", proxy)
-        } else {
-            // Explicitly bypass stale system/env HTTP_PROXY that causes [Errno 111] Connection refused
-            req.addOption("--proxy", "")
         }
     }
 
@@ -222,7 +225,6 @@ object VideoDownloader {
                         addOption("--postprocessor-args", "Merger:-movie_timescale 1000")
                     }
 
-                    // 3-mode video/audio encoding synced with Windows & CLI
                     val mode = VideoMode.fromId(task.videoMode)
                     val aCodec = AudioCodec.fromId(task.audioCodec.ifBlank { profile.audioCodec })
                     val effAudioBr = if (task.audioBitrate > 0) task.audioBitrate else profile.audioBitrate

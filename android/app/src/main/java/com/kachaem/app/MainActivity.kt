@@ -182,7 +182,7 @@ class MainActivity : ComponentActivity() {
                     settings = next
                     repo.saveSettings(next)
                     lifecycleScope.launch(Dispatchers.IO) {
-                        MihomoManager.ensureRunningForQueue(next)
+                        MihomoManager.ensureRunningForQueue(this@MainActivity, next)
                     }
                     refreshDiagnostics(next)
                 }
@@ -249,7 +249,7 @@ class MainActivity : ComponentActivity() {
                     onToggleMihomo = {
                         lifecycleScope.launch {
                             withContext(Dispatchers.IO) {
-                                MihomoManager.toggleManual(settings)
+                                MihomoManager.toggleManual(this@MainActivity, settings)
                             }
                             refreshDiagnostics()
                         }
@@ -424,15 +424,37 @@ class MainActivity : ComponentActivity() {
                     torrentFiles = files
                 )
             } else {
-                val probe = VideoDownloader.probeUrl(this@MainActivity, source, settings)
-                pendingShare.value = IncomingPayload(
-                    source = source,
-                    kind = TaskKind.VIDEO,
-                    loading = false,
-                    title = probe.title,
-                    streams = probe.streams,
-                    errorMessage = probe.errorMessage
-                )
+                val needsMihomo = settings.proxyMode == "mihomo_sub" && settings.subUrl.isNotBlank()
+                if (needsMihomo) {
+                    pendingShare.value = IncomingPayload(
+                        source = source,
+                        kind = TaskKind.VIDEO,
+                        loading = true,
+                        title = "Запуск Mihomo..."
+                    )
+                    MihomoManager.acquireForWork(this@MainActivity, settings)
+                    pendingShare.value = IncomingPayload(
+                        source = source,
+                        kind = TaskKind.VIDEO,
+                        loading = true,
+                        title = "Чтение потоков видео..."
+                    )
+                }
+                try {
+                    val probe = VideoDownloader.probeUrl(this@MainActivity, source, settings)
+                    pendingShare.value = IncomingPayload(
+                        source = source,
+                        kind = TaskKind.VIDEO,
+                        loading = false,
+                        title = probe.title,
+                        streams = probe.streams,
+                        errorMessage = probe.errorMessage
+                    )
+                } finally {
+                    if (needsMihomo) {
+                        MihomoManager.releaseAfterWork(settings)
+                    }
+                }
             }
         }
     }

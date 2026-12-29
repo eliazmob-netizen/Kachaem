@@ -158,7 +158,7 @@ class DownloadForegroundService : Service() {
                 val maxParallel = settings.maxParallel.coerceIn(1, 6)
                 val pending = QueueStore.tasks.value.filter { it.status == TaskStatus.PENDING && !runningIds.contains(it.id) }
                 if (pending.isNotEmpty()) {
-                    MihomoManager.ensureRunningForQueue(settings)
+                    MihomoManager.ensureRunningForQueue(this@DownloadForegroundService, settings)
                 }
                 val slots = (maxParallel - runningIds.size).coerceAtLeast(0)
                 pending.take(slots).forEach { task ->
