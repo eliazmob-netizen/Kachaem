@@ -1,10 +1,10 @@
 package com.kachaem.app.data
 
 object AppVersions {
-    const val PLATFORM_VERSION = "2026.1"
-    const val ANDROID_VERSION = "1.0"
-    const val WINDOWS_VERSION = "2.2"
-    const val CLI_VERSION = "v3.28"
+    const val PLATFORM_VERSION = "2026.2"
+    const val ANDROID_VERSION = "1.1"
+    const val WINDOWS_VERSION = "2.3"
+    const val CLI_VERSION = "v3.29"
 }
 
 enum class AudioCodec(val id: String, val label: String) {
@@ -139,7 +139,7 @@ data class AppSettings(
     val bgProxySearch: Boolean = true,
     val autoMihomoLifecycle: Boolean = true,
     val cookieMode: String = "none", // none, file
-    val appIconId: String = "pulse_arrow",
+    val appIconId: String = "compass_k",
     val embedSubs: Boolean = false,
     val embedMetadata: Boolean = true,
     val embedThumbnail: Boolean = false,

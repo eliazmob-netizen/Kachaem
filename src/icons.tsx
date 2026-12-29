@@ -27,9 +27,8 @@ export const APP_ICONS: AppIconDef[] = [
     id: 'pulse_arrow',
     number: 1,
     name: 'Импульс',
-    subtitle: 'Предварительная · кобальт',
+    subtitle: 'Кобальт · стрелка загрузки',
     accent: '#2563EB',
-    isDefault: true,
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <defs>
     <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
@@ -98,8 +97,9 @@ export const APP_ICONS: AppIconDef[] = [
     id: 'compass_k',
     number: 5,
     name: 'Буква К',
-    subtitle: 'Монограмма «Качаем»',
+    subtitle: 'Выбрана · монограмма «Качаем»',
     accent: '#1E293B',
+    isDefault: true,
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <rect width="128" height="128" rx="30" fill="#1E293B"/>
   <rect x="30" y="28" width="16" height="72" rx="8" fill="#FFFFFF"/>

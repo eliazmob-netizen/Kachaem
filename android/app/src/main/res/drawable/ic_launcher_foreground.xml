@@ -3,23 +3,24 @@
     android:height="108dp"
     android:viewportWidth="128"
     android:viewportHeight="128">
+    <!-- Left vertical stem -->
     <path
-        android:pathData="M64,34v34"
-        android:strokeWidth="10"
+        android:fillColor="#FFFFFF"
+        android:pathData="M44,34 C44,30.69 46.69,28 50,28 C53.31,28 56,30.69 56,34 L56,94 C56,97.31 53.31,100 50,100 C46.69,100 44,97.31 44,94 Z" />
+    <!-- Upper blue stroke -->
+    <path
+        android:pathData="M52,64 L82,36"
+        android:strokeWidth="12"
+        android:strokeColor="#60A5FA"
+        android:strokeLineCap="round" />
+    <!-- Lower white stroke -->
+    <path
+        android:pathData="M52,64 L82,92"
+        android:strokeWidth="12"
         android:strokeColor="#FFFFFF"
         android:strokeLineCap="round" />
+    <!-- Accent dot bottom right -->
     <path
-        android:pathData="M45,55l19,19 19,-19"
-        android:strokeWidth="10"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
-    <path
-        android:pathData="M38,88h52"
-        android:strokeWidth="8"
-        android:strokeColor="#BFDBFE"
-        android:strokeLineCap="round" />
-    <path
-        android:fillColor="#60A5FA"
-        android:pathData="M91,34a6,6 0 1,0 12,0a6,6 0 1,0 -12,0z" />
+        android:fillColor="#3B82F6"
+        android:pathData="M88,92 m-6.5,0 a6.5,6.5 0 1,0 13,0 a6.5,6.5 0 1,0 -13,0" />
 </vector>

@@ -54,7 +54,7 @@ import {
 
 type TabKey = 'app' | 'android' | 'icons' | 'profiles' | 'builder' | 'settings';
 
-const STORAGE_KEY = 'kachaem_settings_v2026_1';
+const STORAGE_KEY = 'kachaem_settings_v2026_2';
 
 const NAV_ITEMS: { key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'app', label: 'Приложение', icon: Monitor },
@@ -87,7 +87,7 @@ function loadStoredSettings(): AppSettings {
       AutoUpdateTools: parsed.AutoUpdateTools !== false,
       BgProxySearch: parsed.BgProxySearch !== false,
       AutoMihomoLifecycle: parsed.AutoMihomoLifecycle !== false,
-      AppIconId: parsed.AppIconId || 'pulse_arrow',
+      AppIconId: parsed.AppIconId || 'compass_k',
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -227,7 +227,7 @@ export function App() {
           AutoUpdateTools: parsed.AutoUpdateTools !== false,
           BgProxySearch: parsed.BgProxySearch !== false,
           AutoMihomoLifecycle: parsed.AutoMihomoLifecycle !== false,
-          AppIconId: parsed.AppIconId || 'pulse_arrow',
+          AppIconId: parsed.AppIconId || 'compass_k',
         };
         if (next.ProxyMode === 'mihomo_sub') {
           next.CookieMode = 'none';
@@ -505,7 +505,7 @@ export function App() {
                   </button>
                 </div>
                 <p className="text-xs text-slate-500">
-                  Релиз платформы: <span className="font-mono">{PLATFORM_VERSION}</span> · Предварительная иконка: «{getAppIcon(settings.AppIconId).name}» (в разделе «Иконки» доступно 10 вариантов).
+                  Релиз платформы: <span className="font-mono">{PLATFORM_VERSION}</span> · Выбранная иконка: #5 «{getAppIcon(settings.AppIconId).name}» (в разделе «Иконки» доступно 10 вариантов).
                 </p>
               </section>
 

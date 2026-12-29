@@ -8,6 +8,7 @@ import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
+import org.libtorrent4j.TorrentStatus
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -94,23 +95,21 @@ object TorrentEngine {
             if (!saveDir.exists()) saveDir.mkdirs()
             onProgress(0, "", 0, "Подключение к пирам...")
 
-            val handle: TorrentHandle? = if (source.startsWith("magnet:", ignoreCase = true)) {
+            val info: TorrentInfo = if (source.startsWith("magnet:", ignoreCase = true)) {
                 val rawBytes = session.fetchMagnet(source, 45, saveDir)
                 if (rawBytes != null && rawBytes.isNotEmpty()) {
-                    val info = TorrentInfo.bdecode(rawBytes)
-                    session.download(info, saveDir)
-                    session.find(info.infoHash())
+                    TorrentInfo.bdecode(rawBytes)
                 } else {
                     return@withContext Result.failure(IllegalStateException("Не удалось получить метаданные по magnet-ссылке"))
                 }
             } else {
                 val f = File(source)
                 if (!f.exists()) return@withContext Result.failure(IllegalStateException("Файл .torrent не найден"))
-                val info = TorrentInfo(f)
-                session.download(info, saveDir)
-                session.find(info.infoHash())
+                TorrentInfo(f)
             }
 
+            session.download(info, saveDir)
+            val handle: TorrentHandle? = session.find(info.infoHash())
             if (handle == null || !handle.isValid) {
                 return@withContext Result.failure(IllegalStateException("Не удалось добавить торрент в сессию"))
             }
@@ -121,7 +120,7 @@ object TorrentEngine {
             if (ti != null && selectedFileIndices.isNotEmpty()) {
                 val count = ti.numFiles()
                 val priorities = Array(count) { idx ->
-                    if (selectedFileIndices.contains(idx)) Priority.NORMAL else Priority.IGNORE
+                    if (selectedFileIndices.contains(idx)) Priority.DEFAULT else Priority.IGNORE
                 }
                 handle.prioritizeFiles(priorities)
             }
@@ -142,7 +141,8 @@ object TorrentEngine {
                 val spdTxt = if (speedMb >= 0.1) String.format("%.1f МБ/с", speedMb) else "${st.downloadRate() / 1024} КБ/с"
                 onProgress(pct, spdTxt, st.numPeers(), if (pct < 100) "Торрент" else "Готово")
 
-                if (st.isFinished || st.isSeeding || pct >= 100) {
+                val state = st.state()
+                if (state == TorrentStatus.State.FINISHED || state == TorrentStatus.State.SEEDING || pct >= 100) {
                     handles.remove(taskId)
                     return@withContext Result.success(saveDir.absolutePath)
                 }

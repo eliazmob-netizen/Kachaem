@@ -115,10 +115,10 @@ export interface AppSettings {
   AutoUpdateTools: boolean;
 }
 
-export const PLATFORM_VERSION = '2026.1';
-export const ENGINE_VERSION = 'v3.28';
-export const STUDIO_VERSION = '2.2';
-export const ANDROID_VERSION = '1.0';
+export const PLATFORM_VERSION = '2026.2';
+export const ENGINE_VERSION = 'v3.29';
+export const STUDIO_VERSION = '2.3';
+export const ANDROID_VERSION = '1.1';
 
 export const BUILT_IN_PROFILES: ProfileItem[] = [
   {
@@ -276,7 +276,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ProxySwitchStep: 3,
   BgProxySearch: true,
   AutoMihomoLifecycle: true,
-  AppIconId: 'pulse_arrow',
+  AppIconId: 'compass_k',
   LoopMode: 'off',
   ActiveProfile: 'legacy_tv_x264',
   CustomProfiles: [],

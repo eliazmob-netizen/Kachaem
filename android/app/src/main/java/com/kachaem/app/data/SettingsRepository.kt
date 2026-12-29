@@ -49,7 +49,7 @@ class SettingsRepository(private val context: Context) {
                 bgProxySearch = j.optBoolean("BgProxySearch", true),
                 autoMihomoLifecycle = j.optBoolean("AutoMihomoLifecycle", true),
                 cookieMode = if (proxyMode == "mihomo_sub") "none" else j.optString("CookieMode", "none"),
-                appIconId = j.optString("AppIconId", "pulse_arrow"),
+                appIconId = j.optString("AppIconId", "compass_k"),
                 embedSubs = j.optBoolean("EmbedSubs", false),
                 embedMetadata = j.optBoolean("EmbedMetadata", true),
                 embedThumbnail = j.optBoolean("EmbedThumbnail", false),

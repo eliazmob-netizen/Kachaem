@@ -1,5 +1,5 @@
 @echo off
-title Kachaem 2.2
+title Kachaem 2.3
 set "SELF=%~f0"
 set "ERR_LOG=%~dp0youtube_tv_studio_error.log"
 set "TMP_PS1=%TEMP%\yt_tv_studio_%RANDOM%%RANDOM%.ps1"
@@ -41,10 +41,10 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
-$script:platformVersion = "2026.1"
-$script:appVersion = "2.2"
-$script:engineVersion = "v3.28"
-$script:androidVersion = "1.0"
+$script:platformVersion = "2026.2"
+$script:appVersion = "2.3"
+$script:engineVersion = "v3.29"
+$script:androidVersion = "1.1"
 $script:mihomoAutoStarted = $false
 $script:appIconPath = ""
 $script:hwInfo = $null
@@ -314,7 +314,7 @@ function Get-DefaultSettings {
         ProxySwitchStep   = 3.0
         BgProxySearch     = $true
         AutoMihomoLifecycle = $true
-        AppIconId         = "pulse_arrow"
+        AppIconId         = "compass_k"
         LoopMode          = "off"
         ActiveProfile     = "legacy_tv_x264"
         CustomProfiles    = @()
@@ -1464,7 +1464,7 @@ function Start-DownloadJob($item, $cfg, $prof) {
 $xamlString = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Качаем 2.2"
+        Title="Качаем 2.3"
         Width="1220" Height="780" MinWidth="980" MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="#F4F6FA"
@@ -1579,7 +1579,7 @@ $xamlString = @'
       <DockPanel Margin="14,18">
         <StackPanel DockPanel.Dock="Top" Margin="10,0,10,18">
           <TextBlock Text="Качаем" FontSize="18" FontWeight="Bold" Foreground="#0F172A"/>
-          <TextBlock Text="Windows 2.2 · CLI v3.28 · APK 1.0" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
+          <TextBlock Text="Windows 2.3 · CLI v3.29 · APK 1.1" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
         </StackPanel>
 
         <Border DockPanel.Dock="Bottom" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="8,12,8,0">
@@ -2290,7 +2290,7 @@ $xamlString = @'
             <Border Style="{StaticResource CardBorder}">
               <StackPanel>
                 <TextBlock Text="Ярлык с иконкой и совместимость" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,8"/>
-                <TextBlock Text="Создайте ярлык «Качаем» на рабочем столе — ему автоматически назначается собственная иконка tools\kachaem.ico вместо стандартного значка .bat. Настройки едины с youtube_tv_downloader.bat v3.28 и Android 1.0." Foreground="#64748B" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                <TextBlock Text="Создайте ярлык «Качаем» на рабочем столе — ему автоматически назначается выбранная иконка #5 «Буква К» (tools\kachaem.ico) вместо стандартного значка .bat. Настройки едины с youtube_tv_downloader.bat v3.29 и Android 1.1." Foreground="#64748B" TextWrapping="Wrap" Margin="0,0,0,12"/>
                 <StackPanel Orientation="Horizontal">
                   <Button x:Name="BtnCreateShortcut" Content="Создать ярлык «Качаем»" Style="{StaticResource SecondaryBtn}" Margin="0,0,10,0"/>
                   <Button x:Name="BtnOpenToolsDir" Content="Открыть папку tools" Style="{StaticResource SecondaryBtn}"/>
@@ -2305,7 +2305,7 @@ $xamlString = @'
       <Border Grid.Row="2" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="24,0">
         <DockPanel>
           <TextBlock x:Name="FooterStatus" Text="Готово" Foreground="#475569" FontSize="12" VerticalAlignment="Center"/>
-          <TextBlock x:Name="FooterVersion" DockPanel.Dock="Right" Text="Качаем 2.2 · CLI v3.28 · Android 1.0" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+          <TextBlock x:Name="FooterVersion" DockPanel.Dock="Right" Text="Качаем 2.3 · CLI v3.29 · Android 1.1" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
         </DockPanel>
       </Border>
     </Grid>
@@ -2342,11 +2342,20 @@ function Get-Brush([string]$hex) { return $script:brushConverter.ConvertFromStri
 
 function Ensure-KachaemIcon {
     $icoPath = Join-Path $script:toolsDir "kachaem.ico"
+    $icoMark = Join-Path $script:toolsDir "kachaem_icon.id"
+    $wantId = "compass_k"
     $customIco = Get-ChildItem -LiteralPath $script:scriptDir -Filter "kachaem_*.ico" -File -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($customIco -and (-not (Test-Path -LiteralPath $icoPath))) {
-        try { Copy-Item -LiteralPath $customIco.FullName -Destination $icoPath -Force } catch {}
+    if ($customIco) {
+        try {
+            Copy-Item -LiteralPath $customIco.FullName -Destination $icoPath -Force
+            [System.IO.File]::WriteAllText($icoMark, $customIco.BaseName)
+        } catch {}
     }
-    if (-not (Test-Path -LiteralPath $icoPath)) {
+    $curMark = ""
+    if (Test-Path -LiteralPath $icoMark) {
+        try { $curMark = ([System.IO.File]::ReadAllText($icoMark)).Trim() } catch {}
+    }
+    if ((-not (Test-Path -LiteralPath $icoPath)) -or ((-not $customIco) -and $curMark -ne $wantId)) {
         try {
             $sizes = @(64, 128)
             $pngList = New-Object System.Collections.Generic.List[byte[]]
@@ -2355,8 +2364,7 @@ function Ensure-KachaemIcon {
                 $g = [System.Drawing.Graphics]::FromImage($bmp)
                 $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
                 $g.Clear([System.Drawing.Color]::Transparent)
-                $rect = New-Object System.Drawing.Rectangle(0, 0, $sz, $sz)
-                $bgBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush($rect, [System.Drawing.Color]::FromArgb(255, 59, 130, 246), [System.Drawing.Color]::FromArgb(255, 29, 78, 216), 45.0)
+                $bgBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 30, 41, 59))
                 $r = [int]($sz * 0.24)
                 $path = New-Object System.Drawing.Drawing2D.GraphicsPath
                 $d = $r * 2
@@ -2367,33 +2375,28 @@ function Ensure-KachaemIcon {
                 $path.CloseFigure()
                 $g.FillPath($bgBrush, $path)
 
-                $pw = [single]([Math]::Max(3, $sz * 0.095))
-                $whitePen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, $pw)
+                # Icon #5: compass_k monogram "K"
+                $stemW = [single]([Math]::Max(4, $sz * 0.125))
+                $whitePen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, $stemW)
                 $whitePen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
                 $whitePen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-                $whitePen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
-                $barPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 191, 219, 254), [single]([Math]::Max(3, $sz * 0.08)))
-                $barPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-                $barPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+                $bluePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 96, 165, 250), [single]([Math]::Max(4, $sz * 0.118)))
+                $bluePen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+                $bluePen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
 
-                $cx = [single]($sz * 0.5)
-                $g.DrawLine($whitePen, $cx, [single]($sz * 0.21), $cx, [single]($sz * 0.56))
-                $pts = [System.Drawing.PointF[]]@(
-                    (New-Object System.Drawing.PointF([single]($sz * 0.31), [single]($sz * 0.43))),
-                    (New-Object System.Drawing.PointF($cx, [single]($sz * 0.62))),
-                    (New-Object System.Drawing.PointF([single]($sz * 0.69), [single]($sz * 0.43)))
-                )
-                $g.DrawLines($whitePen, $pts)
-                $g.DrawLine($barPen, [single]($sz * 0.25), [single]($sz * 0.76), [single]($sz * 0.75), [single]($sz * 0.76))
+                $sx = [single]($sz * 0.30)
+                $g.DrawLine($whitePen, $sx, [single]($sz * 0.28), $sx, [single]($sz * 0.72))
+                $g.DrawLine($bluePen, [single]($sz * 0.36), [single]($sz * 0.50), [single]($sz * 0.64), [single]($sz * 0.27))
+                $g.DrawLine($whitePen, [single]($sz * 0.36), [single]($sz * 0.50), [single]($sz * 0.64), [single]($sz * 0.73))
 
-                $dotBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 96, 165, 250))
-                $dr = [single]($sz * 0.12)
-                $g.FillEllipse($dotBrush, [single]($sz * 0.69), [single]($sz * 0.20), $dr, $dr)
+                $dotBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 59, 130, 246))
+                $dr = [single]($sz * 0.125)
+                $g.FillEllipse($dotBrush, [single]($sz * 0.67), [single]($sz * 0.66), $dr, $dr)
 
                 $ms = New-Object System.IO.MemoryStream
                 $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
                 $pngList.Add($ms.ToArray())
-                $ms.Dispose(); $dotBrush.Dispose(); $barPen.Dispose(); $whitePen.Dispose(); $path.Dispose(); $bgBrush.Dispose(); $g.Dispose(); $bmp.Dispose()
+                $ms.Dispose(); $dotBrush.Dispose(); $bluePen.Dispose(); $whitePen.Dispose(); $path.Dispose(); $bgBrush.Dispose(); $g.Dispose(); $bmp.Dispose()
             }
             $fs = [System.IO.File]::Create($icoPath)
             $bw = New-Object System.IO.BinaryWriter($fs)
@@ -2411,6 +2414,7 @@ function Ensure-KachaemIcon {
             }
             foreach ($bytes in $pngList) { $bw.Write($bytes) }
             $bw.Flush(); $bw.Close(); $fs.Dispose()
+            [System.IO.File]::WriteAllText($icoMark, $wantId)
         } catch {}
     }
     if (Test-Path -LiteralPath $icoPath) {
@@ -3374,7 +3378,7 @@ function Start-TvRepair([string]$mode) {
         $ws = New-Object -ComObject WScript.Shell
         $sc = $ws.CreateShortcut($lnkPath)
         $sc.TargetPath = $env:SELF; $sc.WorkingDirectory = $script:scriptDir
-        $sc.WindowStyle = 7; $sc.Description = "Качаем 2.2 (Windows)"
+        $sc.WindowStyle = 7; $sc.Description = "Качаем 2.3 (Windows)"
         if ($script:appIconPath -and (Test-Path -LiteralPath $script:appIconPath)) {
             $sc.IconLocation = "$($script:appIconPath),0"
         }
