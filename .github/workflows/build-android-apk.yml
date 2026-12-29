@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -23,7 +23,7 @@ jobs:
           java-version: '17'
 
       - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
 
@@ -41,22 +41,34 @@ jobs:
           grep -nE '^(e:|FAILURE:|Execution failed|Caused by:|> .*)' gradle_build.log | tail -n 80 >> "$GITHUB_STEP_SUMMARY" || tail -n 80 gradle_build.log >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Rename APK
+      - name: Prepare APK
+        id: apk
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk kachaem-android-v1.1.apk
+          SIZE="$(ls -lh kachaem-android-v1.1.apk | awk '{print $5}')"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="android-v1.1"
+          fi
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v3
         with:
-          name: kachaem-android-apk
-          path: kachaem-android-v1.1.apk
-          retention-days: 30
-
-      - name: Publish GitHub Release (on tag or manual run)
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('android-v1.1-{0}', github.run_number) }}
+          tag_name: ${{ steps.apk.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: "Качаем Android v1.1 (сборка #${{ github.run_number }})"
+          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}). Прямое скачивание без лимита Actions Artifacts."
           files: kachaem-android-v1.1.apk
-          generate_release_notes: true
+          overwrite_files: true
+          make_latest: 'true'
+
+      - name: Write APK download link to summary
+        run: |
+          echo "### Готовый APK: Качаем Android v1.1" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Размер:** ${{ steps.apk.outputs.size }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Скачать APK:** https://github.com/${{ github.repository }}/releases/download/${{ steps.apk.outputs.tag }}/kachaem-android-v1.1.apk" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Страница релиза:** https://github.com/${{ github.repository }}/releases/tag/${{ steps.apk.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+

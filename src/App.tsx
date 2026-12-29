@@ -653,7 +653,7 @@ export function App() {
                   </span>
                 </div>
                 <p className="text-sm text-slate-600 leading-relaxed max-w-3xl">
-                  Проект лежит в папке <span className="font-mono text-slate-800">android/</span>, а сценарий сборки — в <span className="font-mono text-slate-800">.github/workflows/build-android-apk.yml</span>. После синхронизации с GitHub Actions автоматически собирает готовый <span className="font-mono text-slate-800">app-debug.apk</span> и прикладывает его в Artifacts (и в Releases при ручном запуске или теге <span className="font-mono text-slate-800">v*</span>).
+                  Проект лежит в папке <span className="font-mono text-slate-800">android/</span>, а сценарий сборки — в <span className="font-mono text-slate-800">.github/workflows/build-android-apk.yml</span>. После синхронизации GitHub Actions автоматически собирает готовый <span className="font-mono text-slate-800">kachaem-android-v1.1.apk</span> и публикует его напрямую в GitHub Releases (без лимитов Actions Artifacts).
                 </p>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
@@ -705,7 +705,7 @@ export function App() {
                     <div className="text-xs text-slate-400 font-mono">03</div>
                     <div className="font-semibold text-slate-900">Скачайте APK</div>
                     <p className="text-slate-600 leading-relaxed">
-                      В разделе Actions откройте последний запуск и скачайте артефакт <span className="font-mono text-slate-800">kachaem-android-apk</span> (или готовый файл из Releases).
+                      Откройте раздел Releases (или прямую ссылку в Summary последнего запуска Actions) и скачайте готовый файл <span className="font-mono text-slate-800">kachaem-android-v1.1.apk</span>.
                     </p>
                   </div>
                 </div>
