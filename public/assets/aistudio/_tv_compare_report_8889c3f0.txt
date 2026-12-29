@@ -1,0 +1,320 @@
+YouTube Downloader v3.14 — Отчёт совместимости с ТВ
+Дата: 2026-12-24 14:53:24
+
+=== РАБОЧЕЕ : 01_Christmas at Hogwarts _ 3 Hours of Winter Harry Potter Music & Ambience _ Hogwarts Legacy.mp4 ===
+  Размер:         3,217 ГБ (3294,1 МБ)
+  Длина:          03:00:32
+  Контейнер:      mov,mp4,m4a,3gp,3g2,mj2 | brand=isom (minor=512) | compat=isomiso2avc1mp41
+  Общий битрейт:  2551 kbps | encoder=Lavf63.16.100
+  Видео:          h264 | profile=High | level=40 | pix_fmt=yuv420p | 1920x1080
+  Кадры/GOP:      r_fps=30/1 | avg_fps=30/1 | b_frames=2 | refs= | tb=1/15360
+  Видео-поток:    bitrate=2414 kbps | is_avc=true | nal=4 | field=progressive
+  Цвет:           space=bt709 | range=tv | prim=bt709 | trc=bt709
+  1-й пакет (v0): pts=0.000000 | dts=-0.066667
+  Аудио:          aac | profile=LC | 44100 Hz | 2 ch (stereo) | bitrate=128 kbps | tb=1/44100
+
+=== НЕРАБОЧЕЕ : [4K] Cozy First-Person Tour of Hogwarts on Christmas _ Harry Potter Winter Ambience & Music.mp4 ===
+  Размер:         4,776 ГБ (4890,4 МБ)  [>4 ГБ! co64]
+  Длина:          03:18:18
+  Контейнер:      mov,mp4,m4a,3gp,3g2,mj2 | brand=mp42 (minor=512) | compat=mp42iso2avc1mp41
+  Общий битрейт:  3448 kbps | encoder=Lavf63.16.100
+  Видео:          h264 | profile=High | level=40 | pix_fmt=yuv420p | 1920x1080
+  Кадры/GOP:      r_fps=30/1 | avg_fps=1879511873/62651178 | b_frames=0 | refs= | tb=1/90000
+  Видео-поток:    bitrate=3311 kbps | is_avc=true | nal=4 | field=progressive
+  Цвет:           space=bt709 | range=tv | prim= | trc=bt709
+  1-й пакет (v0): pts=0.000000 | dts=0.000000
+  Аудио:          aac | profile=LC | 44100 Hz | 2 ch (stereo) | bitrate=128 kbps | tb=1/44100
+
+=== КЛЮЧЕВЫЕ ОТЛИЧИЯ ===
+  [!] Размер > 4 ГБ: рабочее='False'  VS  нерабочее='True'
+  [!] major_brand: рабочее='isom'  VS  нерабочее='mp42'
+  [!] compatible_brands: рабочее='isomiso2avc1mp41'  VS  нерабочее='mp42iso2avc1mp41'
+  [!] B-frames (has_b_frames): рабочее='2'  VS  нерабочее='0'
+  [!] avg_frame_rate: рабочее='30/1'  VS  нерабочее='1879511873/62651178'
+  [!] video time_base: рабочее='1/15360'  VS  нерабочее='1/90000'
+  [!] Битрейт видео: рабочее='2414 kbps'  VS  нерабочее='3311 kbps'
+  [!] DTS 1-го кадра: рабочее='-0.066667'  VS  нерабочее='0.000000'
+
+--- RAW FFPROBE (РАБОЧЕЕ) ---
+{
+    "streams": [
+        {
+            "index": 0,
+            "codec_name": "h264",
+            "codec_long_name": "H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10",
+            "profile": "High",
+            "level": 40,
+            "codec_type": "video",
+            "codec_tag_string": "avc1",
+            "codec_tag": "0x31637661",
+            "mime_codec_string": "avc1.640028",
+            "width": 1920,
+            "height": 1080,
+            "coded_width": 1920,
+            "coded_height": 1080,
+            "has_b_frames": 2,
+            "sample_aspect_ratio": "1:1",
+            "display_aspect_ratio": "16:9",
+            "pix_fmt": "yuv420p",
+            "color_range": "tv",
+            "color_space": "bt709",
+            "color_transfer": "bt709",
+            "color_primaries": "bt709",
+            "chroma_location": "left",
+            "field_order": "progressive",
+            "is_avc": "true",
+            "nal_length_size": "4",
+            "id": "0x1",
+            "r_frame_rate": "30/1",
+            "avg_frame_rate": "30/1",
+            "time_base": "1/15360",
+            "start_pts": 0,
+            "start_time": "0.000000",
+            "duration_ts": 166389248,
+            "duration": "10832.633333",
+            "bit_rate": "2414201",
+            "bits_per_raw_sample": "8",
+            "nb_frames": "324979",
+            "extradata_size": 50,
+            "disposition": {
+                "default": 1,
+                "dub": 0,
+                "original": 0,
+                "comment": 0,
+                "lyrics": 0,
+                "karaoke": 0,
+                "forced": 0,
+                "hearing_impaired": 0,
+                "visual_impaired": 0,
+                "clean_effects": 0,
+                "attached_pic": 0,
+                "timed_thumbnails": 0,
+                "non_diegetic": 0,
+                "captions": 0,
+                "descriptions": 0,
+                "metadata": 0,
+                "dependent": 0,
+                "still_image": 0,
+                "multilayer": 0
+            },
+            "tags": {
+                "language": "und",
+                "handler_name": "ISO Media file produced by Google Inc.",
+                "encoder": "Lavc63.24.100 libx264"
+            }
+        },
+        {
+            "index": 1,
+            "codec_name": "aac",
+            "codec_long_name": "AAC (Advanced Audio Coding)",
+            "profile": "LC",
+            "codec_type": "audio",
+            "codec_tag_string": "mp4a",
+            "codec_tag": "0x6134706d",
+            "mime_codec_string": "mp4a.40.2",
+            "sample_fmt": "fltp",
+            "sample_rate": "44100",
+            "channels": 2,
+            "channel_layout": "stereo",
+            "bits_per_sample": 0,
+            "initial_padding": 0,
+            "seek_preroll": 1024,
+            "id": "0x2",
+            "r_frame_rate": "0/0",
+            "avg_frame_rate": "0/0",
+            "time_base": "1/44100",
+            "start_pts": 0,
+            "start_time": "0.000000",
+            "duration_ts": 477719542,
+            "duration": "10832.642676",
+            "bit_rate": "128000",
+            "nb_frames": "466523",
+            "extradata_size": 16,
+            "disposition": {
+                "default": 1,
+                "dub": 0,
+                "original": 0,
+                "comment": 0,
+                "lyrics": 0,
+                "karaoke": 0,
+                "forced": 0,
+                "hearing_impaired": 0,
+                "visual_impaired": 0,
+                "clean_effects": 0,
+                "attached_pic": 0,
+                "timed_thumbnails": 0,
+                "non_diegetic": 0,
+                "captions": 0,
+                "descriptions": 0,
+                "metadata": 0,
+                "dependent": 0,
+                "still_image": 0,
+                "multilayer": 0
+            },
+            "tags": {
+                "language": "und",
+                "handler_name": "ISO Media file produced by Google Inc."
+            }
+        }
+    ],
+    "format": {
+        "filename": "d:\\Медиа\\Заставки\\2\\01_Christmas at Hogwarts _ 3 Hours of Winter Harry Potter Music & Ambience _ Hogwarts Legacy.mp4",
+        "nb_streams": 2,
+        "nb_programs": 0,
+        "nb_stream_groups": 0,
+        "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+        "format_long_name": "QuickTime / MOV",
+        "start_time": "0.000000",
+        "duration": "10832.642676",
+        "size": "3454097725",
+        "bit_rate": "2550880",
+        "probe_score": 100,
+        "tags": {
+            "major_brand": "isom",
+            "minor_version": "512",
+            "compatible_brands": "isomiso2avc1mp41",
+            "encoder": "Lavf63.16.100"
+        }
+    }
+}
+
+--- RAW FFPROBE (НЕРАБОЧЕЕ) ---
+{
+    "streams": [
+        {
+            "index": 0,
+            "codec_name": "h264",
+            "codec_long_name": "H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10",
+            "profile": "High",
+            "level": 40,
+            "codec_type": "video",
+            "codec_tag_string": "avc1",
+            "codec_tag": "0x31637661",
+            "mime_codec_string": "avc1.640428",
+            "width": 1920,
+            "height": 1080,
+            "coded_width": 1920,
+            "coded_height": 1080,
+            "has_b_frames": 0,
+            "sample_aspect_ratio": "1:1",
+            "display_aspect_ratio": "16:9",
+            "pix_fmt": "yuv420p",
+            "color_range": "tv",
+            "color_space": "bt709",
+            "color_transfer": "bt709",
+            "chroma_location": "left",
+            "field_order": "progressive",
+            "is_avc": "true",
+            "nal_length_size": "4",
+            "id": "0x1",
+            "r_frame_rate": "30/1",
+            "avg_frame_rate": "1879511873/62651178",
+            "time_base": "1/90000",
+            "start_pts": 0,
+            "start_time": "0.000000",
+            "duration_ts": 1070839370,
+            "duration": "11898.215222",
+            "bit_rate": "3310504",
+            "bits_per_raw_sample": "8",
+            "nb_frames": "356942",
+            "extradata_size": 53,
+            "disposition": {
+                "default": 1,
+                "dub": 0,
+                "original": 0,
+                "comment": 0,
+                "lyrics": 0,
+                "karaoke": 0,
+                "forced": 0,
+                "hearing_impaired": 0,
+                "visual_impaired": 0,
+                "clean_effects": 0,
+                "attached_pic": 0,
+                "timed_thumbnails": 0,
+                "non_diegetic": 0,
+                "captions": 0,
+                "descriptions": 0,
+                "metadata": 0,
+                "dependent": 0,
+                "still_image": 0,
+                "multilayer": 0
+            },
+            "tags": {
+                "language": "und",
+                "handler_name": "VideoHandler"
+            }
+        },
+        {
+            "index": 1,
+            "codec_name": "aac",
+            "codec_long_name": "AAC (Advanced Audio Coding)",
+            "profile": "LC",
+            "codec_type": "audio",
+            "codec_tag_string": "mp4a",
+            "codec_tag": "0x6134706d",
+            "mime_codec_string": "mp4a.40.2",
+            "sample_fmt": "fltp",
+            "sample_rate": "44100",
+            "channels": 2,
+            "channel_layout": "stereo",
+            "bits_per_sample": 0,
+            "initial_padding": 0,
+            "seek_preroll": 1024,
+            "id": "0x2",
+            "r_frame_rate": "0/0",
+            "avg_frame_rate": "0/0",
+            "time_base": "1/44100",
+            "start_pts": 0,
+            "start_time": "0.000000",
+            "duration_ts": 524709271,
+            "duration": "11898.169410",
+            "bit_rate": "127998",
+            "nb_frames": "512405",
+            "extradata_size": 2,
+            "disposition": {
+                "default": 1,
+                "dub": 0,
+                "original": 0,
+                "comment": 0,
+                "lyrics": 0,
+                "karaoke": 0,
+                "forced": 0,
+                "hearing_impaired": 0,
+                "visual_impaired": 0,
+                "clean_effects": 0,
+                "attached_pic": 0,
+                "timed_thumbnails": 0,
+                "non_diegetic": 0,
+                "captions": 0,
+                "descriptions": 0,
+                "metadata": 0,
+                "dependent": 0,
+                "still_image": 0,
+                "multilayer": 0
+            },
+            "tags": {
+                "language": "und",
+                "handler_name": "SoundHandler"
+            }
+        }
+    ],
+    "format": {
+        "filename": "d:\\Медиа\\Заставки\\[4K] Cozy First-Person Tour of Hogwarts on Christmas _ Harry Potter Winter Ambience & Music.mp4",
+        "nb_streams": 2,
+        "nb_programs": 0,
+        "nb_stream_groups": 0,
+        "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+        "format_long_name": "QuickTime / MOV",
+        "start_time": "0.000000",
+        "duration": "11898.215222",
+        "size": "5127987666",
+        "bit_rate": "3447903",
+        "probe_score": 100,
+        "tags": {
+            "major_brand": "mp42",
+            "minor_version": "512",
+            "compatible_brands": "mp42iso2avc1mp41",
+            "encoder": "Lavf63.16.100"
+        }
+    }
+}

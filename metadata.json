@@ -1,0 +1,6 @@
+{
+  "name": "YouTube TV Downloader — загрузка скрипта",
+  "description": "Страница загрузки готового Windows-скрипта youtube_tv_downloader.bat для скачивания видео с YouTube в формате 1080p 30 fps для старых телевизоров.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

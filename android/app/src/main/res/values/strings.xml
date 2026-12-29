@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Качаем</string>
+    <string name="notif_channel_name">Загрузки Качаем</string>
+    <string name="notif_channel_desc">Фоновая загрузка видео и торрентов</string>
+</resources>
