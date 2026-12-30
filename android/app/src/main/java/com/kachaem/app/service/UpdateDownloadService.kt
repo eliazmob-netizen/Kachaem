@@ -161,7 +161,7 @@ class UpdateDownloadService : Service() {
         var current = rawUrl
         repeat(8) {
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
+                instanceFollowRedirects = false
                 connectTimeout = 20000
                 readTimeout = 35000
                 setRequestProperty("User-Agent", "Kachaem-Android/${BuildConfig.VERSION_NAME}")
@@ -174,7 +174,7 @@ class UpdateDownloadService : Service() {
                 val next = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (next.isNullOrBlank()) throw IllegalStateException("Пустой redirect ($code)")
-                current = next
+                current = URL(URL(current), next).toString()
             } else {
                 return conn
             }

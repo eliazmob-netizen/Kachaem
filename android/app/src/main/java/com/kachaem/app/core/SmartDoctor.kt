@@ -146,6 +146,11 @@ object SmartDoctor {
                         if (st.lastSubSummary.isNotBlank()) appendLine(st.lastSubSummary)
                         appendLine("Реальных серверов: ${st.nodeCount} (ответили YouTube: ${st.workingCount})")
                         append("Статус: ${st.lastError.ifBlank { st.statusText }}")
+                        if (!started && st.lastDebugDetails.isNotBlank()) {
+                            appendLine()
+                            appendLine()
+                            append(st.lastDebugDetails.take(700))
+                        }
                     }
                 )
             )
@@ -179,73 +184,84 @@ object SmartDoctor {
             )
         )
 
-        // Step 5: Live yt-dlp player_client strategy sweep
-        onProgress("5/5 · Подбор рабочего клиента YouTube (android_vr / tv / ios)...")
+        // Step 5: Live yt-dlp player_client strategy sweep (skip if mihomo_sub failed to start)
+        val mihomoFailed = settings.proxyMode == "mihomo_sub" && MihomoManager.state.value.nodeCount == 0
         val clients = VideoDownloader.buildOrderedClients(settings.preferredClient)
         val clientResults = mutableListOf<String>()
         var winningClient: String? = null
 
-        for (client in clients) {
-            val label = client.ifBlank { "auto" }
-            onProgress("5/5 · Тестирую стратегию [$label]...")
-            val req = YoutubeDLRequest(TEST_YOUTUBE_URL).apply {
-                addOption("--dump-single-json")
-                addOption("--no-playlist")
-                addOption("--force-ipv4")
-                addOption("--geo-bypass")
-                addOption("--socket-timeout", "12")
-                addOption("--retries", "1")
-                if (!activeProxy.isNullOrBlank()) {
-                    addOption("--proxy", activeProxy)
-                }
-                if (client.isNotBlank()) {
-                    addOption("--extractor-args", "youtube:player_client=$client")
-                }
-            }
-            try {
-                val resp = YoutubeDL.getInstance().execute(req)
-                if (resp.out.contains("\"formats\"") || resp.out.contains("\"title\"")) {
-                    clientResults.add("[$label]: OK")
-                    winningClient = client
-                    break
-                } else {
-                    clientResults.add("[$label]: пустой ответ")
-                }
-            } catch (e: Exception) {
-                val shortErr = (e.message ?: "ошибка").lineSequence()
-                    .firstOrNull { it.contains("ERROR:") } ?: (e.message ?: "ошибка")
-                clientResults.add("[$label]: ${shortErr.take(90)}")
-            }
-        }
-
-        if (winningClient != null) {
-            // Persist learned winning strategy!
-            repo.saveSettings(settings.copy(preferredClient = winningClient))
+        if (mihomoFailed) {
             steps.add(
                 DoctorStep(
                     title = "Подбор стратегии yt-dlp",
-                    status = "ok",
-                    detail = "Найдена рабочая стратегия: [${winningClient.ifBlank { "auto" }}] (сохранена автоматически!)\n" +
-                        clientResults.joinToString("\n")
+                    status = "warn",
+                    detail = "Пропущено: сначала нужно запустить Mihomo с реальными серверами (или переключиться на системный VPN)."
                 )
             )
         } else {
-            steps.add(
-                DoctorStep(
-                    title = "Подбор стратегии yt-dlp",
-                    status = "err",
-                    detail = "Ни один клиент не смог открыть тестовое видео:\n" +
-                        clientResults.joinToString("\n")
+            onProgress("5/5 · Подбор рабочего клиента YouTube (android_vr / tv / ios)...")
+            for (client in clients) {
+                val label = client.ifBlank { "auto" }
+                onProgress("5/5 · Тестирую стратегию [$label]...")
+                val req = YoutubeDLRequest(TEST_YOUTUBE_URL).apply {
+                    addOption("--dump-single-json")
+                    addOption("--no-playlist")
+                    addOption("--force-ipv4")
+                    addOption("--geo-bypass")
+                    addOption("--socket-timeout", "12")
+                    addOption("--retries", "1")
+                    if (!activeProxy.isNullOrBlank()) {
+                        addOption("--proxy", activeProxy)
+                    }
+                    if (client.isNotBlank()) {
+                        addOption("--extractor-args", "youtube:player_client=$client")
+                    }
+                }
+                try {
+                    val resp = YoutubeDL.getInstance().execute(req)
+                    if (resp.out.contains("\"formats\"") || resp.out.contains("\"title\"")) {
+                        clientResults.add("[$label]: OK")
+                        winningClient = client
+                        break
+                    } else {
+                        clientResults.add("[$label]: пустой ответ")
+                    }
+                } catch (e: Exception) {
+                    val shortErr = (e.message ?: "ошибка").lineSequence()
+                        .firstOrNull { it.contains("ERROR:") } ?: (e.message ?: "ошибка")
+                    clientResults.add("[$label]: ${shortErr.take(90)}")
+                }
+            }
+
+            if (winningClient != null) {
+                repo.saveSettings(settings.copy(preferredClient = winningClient))
+                steps.add(
+                    DoctorStep(
+                        title = "Подбор стратегии yt-dlp",
+                        status = "ok",
+                        detail = "Найдена рабочая стратегия: [${winningClient.ifBlank { "auto" }}] (сохранена автоматически!)\n" +
+                            clientResults.joinToString("\n")
+                    )
                 )
-            )
+            } else {
+                steps.add(
+                    DoctorStep(
+                        title = "Подбор стратегии yt-dlp",
+                        status = "err",
+                        detail = "Ни один клиент не смог открыть тестовое видео:\n" +
+                            clientResults.joinToString("\n")
+                    )
+                )
+            }
         }
 
-        // Build final verdict
+        // Build final verdict using actual Mihomo/network reason
+        val mihomoErr = MihomoManager.state.value.lastError.ifBlank { MihomoManager.state.value.statusText }
         val verdict = when {
             winningClient != null ->
                 "Готово! Рабочая стратегия [${winningClient.ifBlank { "auto" }}] найдена и применена. Теперь можно повторять загрузки."
-            settings.proxyMode == "mihomo_sub" && MihomoManager.state.value.nodeCount == 0 ->
-                "Причина найдена: в подписке Mihomo 0 реальных серверов (заглушка COMPATIBLE). Переключитесь на системный VPN или исправьте подписку."
+            mihomoFailed ->
+                "Ошибка запуска Mihomo: $mihomoErr\nНажмите «Скопировать отчёт» ниже и пришлите его — там будут детали подписки и лог ядра."
             !ytOk ->
                 "Причина найдена: YouTube недоступен в текущем соединении ($ytDetail). Включите рабочий системный VPN или рабочую подписку Mihomo."
             else ->
@@ -278,6 +294,11 @@ object SmartDoctor {
                 }
             }
             if (settings.proxyMode == "mihomo_sub") {
+                if (MihomoManager.state.value.lastDebugDetails.isNotBlank()) {
+                    appendLine()
+                    appendLine("Диагностика Mihomo:")
+                    appendLine(MihomoManager.state.value.lastDebugDetails)
+                }
                 appendLine()
                 appendLine("Лог Mihomo:")
                 appendLine(mihomoTail)

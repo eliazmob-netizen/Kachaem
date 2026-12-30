@@ -167,6 +167,8 @@ object VideoDownloader {
             "unable to download webpage",
             "transporterror",
             "incomplete read",
+            "http error 403",
+            "forbidden",
             "http error 429",
             "http error 502",
             "http error 503",

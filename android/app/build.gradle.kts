@@ -23,8 +23,8 @@ android {
         applicationId = "com.kachaem.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = ciVersionCode ?: 8
-        versionName = "1.7"
+        versionCode = ciVersionCode ?: 9
+        versionName = "1.8"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

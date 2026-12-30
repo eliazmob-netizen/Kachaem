@@ -16,8 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -30,16 +30,18 @@ import java.net.Socket
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Manages the REAL embedded Mihomo core (`libmihomo.so` packaged in jniLibs):
- * - Downloads Clash/Mihomo subscription YAML (with cached fallback & clear format errors)
- * - Configures Android-safe settings (find-process-mode: off, geodata-mode: false, chrome fingerprint, DoH fallback)
+ * - Downloads Clash/Mihomo subscription YAML (handles quotes, BOM, CRLF, relative redirects)
+ * - Supports 0-indent YAML lists (`proxies:\n- ...`), top-level YAML anchors, and `proxy-providers:`
+ * - Uses plain Android-friendly DNS (matches working Windows config — no blocked DoH first)
  * - Uses `select` group YT_ACTIVE + REST controller on 127.0.0.1:9090
- * - Probes nodes in parallel against YouTube (`https://www.youtube.com/generate_204`)
- * - Drops stale tunnels (DELETE /connections) whenever switching nodes
- * - Keeps Mihomo warm for 60s between link probe and download so switching to download is instant
+ * - Probes both /proxies/YT_ACTIVE and /proxies (and refreshes /providers/proxies with real HTTP status logging)
+ * - Runs `libmihomo.so -t` on failure to expose the exact YAML/core error instead of misleading messages
+ * - Never leaves a fake green `127.0.0.1:7890` status when 0 real servers exist
  * - Enforces cookies OFF whenever proxyMode == "mihomo_sub"
  */
 object MihomoManager {
@@ -52,6 +54,14 @@ object MihomoManager {
     private const val YOUTUBE_TEST_URL = "https://www.youtube.com/generate_204"
     private const val IDLE_GRACE_MS = 60_000L
 
+    private val PSEUDO_OR_GROUP_TYPES = setOf(
+        "DIRECT", "REJECT", "REJECTDROP", "REJECT-DROP", "COMPATIBLE", "PASS",
+        "SELECTOR", "URLTEST", "FALLBACK", "LOADBALANCE", "RELAY"
+    )
+    private val PSEUDO_NAMES = setOf(
+        "DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "GLOBAL", GROUP_NAME.uppercase()
+    )
+
     data class MihomoState(
         val running: Boolean = false,
         val reachable: Boolean = false,
@@ -63,7 +73,21 @@ object MihomoManager {
         val statusText: String = "Остановлен",
         val lastError: String = "",
         val lastSubSummary: String = "",
+        val lastDebugDetails: String = "",
         val autoManaged: Boolean = false
+    )
+
+    private data class SubFetchResult(
+        val body: String,
+        val meta: String
+    )
+
+    private data class BuiltConfig(
+        val yaml: String,
+        val summary: String,
+        val proxyCount: Int,
+        val providerNames: List<String>,
+        val subPreview: String
     )
 
     private val _state = MutableStateFlow(MihomoState())
@@ -137,7 +161,7 @@ object MihomoManager {
         val file = lastLogFile ?: File(context.filesDir, "mihomo/mihomo.log")
         if (!file.exists()) return "Лог Mihomo пока пуст."
         return runCatching {
-            val text = file.readText(Charsets.UTF_8)
+            val text = sanitizeSecrets(file.readText(Charsets.UTF_8))
             if (text.length <= maxChars) text.ifBlank { "Лог Mihomo пока пуст." }
             else "…" + text.takeLast(maxChars)
         }.getOrDefault("Не удалось прочитать лог Mihomo.")
@@ -145,13 +169,28 @@ object MihomoManager {
 
     fun checkLocalProxyReachable(settings: AppSettings): Boolean {
         return when (settings.proxyMode) {
-            "mihomo_sub" -> isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_MIHOMO_PORT)
+            "mihomo_sub" -> isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_MIHOMO_PORT) && _state.value.nodeCount > 0
             "local" -> {
                 val hp = parseHostPort(settings.proxyUrl) ?: return false
                 isPortOpen(hp.first, hp.second)
             }
             else -> false
         }
+    }
+
+    private fun sanitizeSecrets(text: String): String {
+        return text
+            .replace(Regex("(?i)(uuid|password|passwd|secret|token|private-key|public-key|short-id|auth-str|psk)(\\s*[:=]\\s*\"?)([^\"\\s,}]+)"), "$1$2***")
+    }
+
+    private fun buildSubPreview(rawSub: String): String {
+        val lines = rawSub
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .split("\n")
+            .take(8)
+            .map { ln -> sanitizeSecrets(ln).take(120) }
+        return lines.joinToString("\n").take(600)
     }
 
     private fun isInfoPlaceholderNode(name: String): Boolean {
@@ -164,48 +203,152 @@ object MihomoManager {
         return bad.any { n.contains(it) }
     }
 
+    /**
+     * Extracts a top-level YAML section safely, including:
+     * - Standard indented children (`  - ...` or `  key: ...`)
+     * - Zero-indent YAML sequences (`proxies:\n- name: ...`), which are valid YAML!
+     * - Inline flow values (`proxies: [{...}]`)
+     */
     private fun extractYamlTopSection(rawYaml: String, sectionName: String): String {
         val lines = rawYaml.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         val collected = mutableListOf<String>()
         var inSection = false
+        var insideZeroIndentSeq = false
+        val headerRegex = Regex("^${Regex.escape(sectionName)}\\s*:(.*)$")
+        val topKeyRegex = Regex("^[A-Za-z0-9_.-]+\\s*:.*$")
+
         for (ln in lines) {
             if (!inSection) {
-                if (ln.matches(Regex("^${Regex.escape(sectionName)}\\s*:.*$"))) {
+                if (ln.matches(headerRegex)) {
                     inSection = true
                     collected.add(ln)
                 }
             } else {
-                if (ln.isNotBlank() && !ln.startsWith(" ") && !ln.startsWith("\t") && !ln.startsWith("#")) {
+                val isIndented = ln.startsWith(" ") || ln.startsWith("\t")
+                val isComment = ln.trimStart().startsWith("#")
+                val isZeroDash = ln.startsWith("-") && (ln.length == 1 || ln[1] == ' ' || ln[1] == '\t' || ln[1] == '{')
+                if (ln.isBlank() || isIndented || isComment) {
+                    collected.add(ln)
+                } else if (isZeroDash) {
+                    insideZeroIndentSeq = true
+                    collected.add(ln)
+                } else if (insideZeroIndentSeq && !ln.matches(topKeyRegex)) {
+                    collected.add(ln)
+                } else {
                     break
                 }
-                collected.add(ln)
             }
         }
         return collected.joinToString("\n").trimEnd()
     }
 
-    private fun downloadSubscriptionYaml(subUrl: String): String {
-        var current = subUrl.trim()
-        repeat(6) {
+    /**
+     * Preserves any top-level YAML anchor definitions (e.g. `p: &p { ... }` or `x-base: &base`)
+     * outside `proxies:` and `proxy-providers:` so `*alias` references inside `proxies:` don't break!
+     */
+    private fun extractAnchorSections(rawYaml: String): String {
+        val lines = rawYaml.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        val anchorSections = mutableListOf<String>()
+        val topKeyRegex = Regex("^([A-Za-z0-9_.-]+)\\s*:.*$")
+        val skip = setOf("proxies", "proxy-providers", "proxy-groups", "rules", "rule-providers", "dns", "tun", "sniffer", "listeners")
+        var i = 0
+        while (i < lines.size) {
+            val ln = lines[i]
+            val m = topKeyRegex.matchEntire(ln)
+            if (m != null) {
+                val key = m.groupValues[1].lowercase()
+                val start = i
+                i++
+                val block = mutableListOf(ln)
+                while (i < lines.size) {
+                    val next = lines[i]
+                    val isInd = next.startsWith(" ") || next.startsWith("\t") || next.isBlank() || next.trimStart().startsWith("#") || next.startsWith("-")
+                    if (!isInd && next.matches(topKeyRegex)) break
+                    block.add(next)
+                    i++
+                }
+                if (!skip.contains(key)) {
+                    val joined = block.joinToString("\n")
+                    if (Regex("&[A-Za-z0-9_-]+").containsMatchIn(joined)) {
+                        anchorSections.add(joined.trimEnd())
+                    }
+                }
+                if (i == start) i++
+            } else {
+                i++
+            }
+        }
+        return anchorSections.joinToString("\n\n")
+    }
+
+    private fun extractProviderNames(providersBlock: String): List<String> {
+        if (providersBlock.isBlank()) return emptyList()
+        val lines = providersBlock.split("\n")
+        val names = mutableListOf<String>()
+        var minIndent = Int.MAX_VALUE
+        for (ln in lines.drop(1)) {
+            if (ln.isBlank() || ln.trimStart().startsWith("#")) continue
+            val indent = ln.indexOfFirst { it != ' ' && it != '\t' }
+            if (indent >= 0 && indent < minIndent) minIndent = indent
+        }
+        if (minIndent == Int.MAX_VALUE) return emptyList()
+        val quotedKeyRegex = Regex("^\\s{$minIndent}([\"'])(.+?)\\1\\s*:(?:\\s*(?:#.*|\\{.*|&.*))?$")
+        val plainKeyRegex = Regex("^\\s{$minIndent}([^\\s:#][^:]*?)\\s*:(?:\\s*(?:#.*|\\{.*|&.*))?$")
+        for (ln in lines.drop(1)) {
+            if (ln.isBlank() || ln.trimStart().startsWith("#")) continue
+            val mQuoted = quotedKeyRegex.matchEntire(ln)
+            val mPlain = if (mQuoted == null) plainKeyRegex.matchEntire(ln) else null
+            val key = when {
+                mQuoted != null -> mQuoted.groupValues[2].trim()
+                mPlain != null -> mPlain.groupValues[1].trim()
+                else -> ""
+            }
+            if (key.isNotBlank() && !names.contains(key)) {
+                names.add(key)
+            }
+        }
+        return names
+    }
+
+    private fun ensureProviderDirs(providersBlock: String, workDir: File) {
+        val pathRegex = Regex("(?m)^\\s*path\\s*:\\s*['\"]?([^'\"\\r\\n#]+)['\"]?")
+        pathRegex.findAll(providersBlock).forEach { m ->
+            val raw = m.groupValues[1].trim().replace("\\", "/")
+            if (raw.isNotBlank()) {
+                val target = if (raw.startsWith("/")) File(raw) else File(workDir, raw.removePrefix("./"))
+                runCatching { target.parentFile?.mkdirs() }
+            }
+        }
+    }
+
+    private fun downloadSubscriptionYaml(subUrl: String): SubFetchResult {
+        var current = subUrl.trim().trim('"', '\'')
+        repeat(8) {
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
+                instanceFollowRedirects = false
                 connectTimeout = 15000
                 readTimeout = 25000
                 setRequestProperty("User-Agent", "clash.meta/1.19")
+                setRequestProperty("Accept", "application/yaml,text/yaml,text/plain,*/*")
             }
             val code = conn.responseCode
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val next = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (next.isNullOrBlank()) throw IllegalStateException("Пустой redirect подписки ($code)")
-                current = next
+                current = URL(URL(current), next).toString()
             } else if (code in 200..299) {
+                val ctype = conn.contentType ?: "—"
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 conn.disconnect()
-                return body.removePrefix("\uFEFF")
+                val cleaned = body.removePrefix("\uFEFF")
+                return SubFetchResult(cleaned, "HTTP $code, Content-Type: $ctype, ${cleaned.length} байт")
             } else {
+                val errBody = runCatching {
+                    conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(120) }.orEmpty()
+                }.getOrDefault("")
                 conn.disconnect()
-                throw IllegalStateException("Ошибка загрузки подписки (HTTP $code)")
+                throw IllegalStateException("HTTP $code при загрузке подписки${if (errBody.isNotBlank()) ": $errBody" else ""}")
             }
         }
         throw IllegalStateException("Слишком много перенаправлений подписки")
@@ -213,30 +356,71 @@ object MihomoManager {
 
     private fun countYamlProxyEntries(block: String): Int {
         if (block.isBlank()) return 0
-        return Regex("(?m)^\\s*-\\s*").findAll(block).count()
+        val lines = block.split("\n").drop(1)
+        val firstHeader = block.lineSequence().firstOrNull().orEmpty()
+        val afterColon = firstHeader.substringAfter(":", "").trim()
+        if (afterColon.startsWith("[") && afterColon.contains("{")) {
+            return afterColon.count { it == '{' }
+        }
+        var minDashIndent = Int.MAX_VALUE
+        for (ln in lines) {
+            val trimmed = ln.trimStart()
+            if (trimmed.startsWith("-") && (trimmed.length == 1 || trimmed[1] == ' ' || trimmed[1] == '\t' || trimmed[1] == '{')) {
+                val ind = ln.length - trimmed.length
+                if (ind < minDashIndent) minDashIndent = ind
+            }
+        }
+        if (minDashIndent == Int.MAX_VALUE) return 0
+        return lines.count { ln ->
+            val trimmed = ln.trimStart()
+            val ind = ln.length - trimmed.length
+            ind == minDashIndent && trimmed.startsWith("-") && (trimmed.length == 1 || trimmed[1] == ' ' || trimmed[1] == '\t' || trimmed[1] == '{')
+        }
     }
 
-    private fun buildConfigYaml(rawSubYaml: String): Pair<String, String> {
-        val trimmed = rawSubYaml.trim()
-        val proxiesBlock = extractYamlTopSection(trimmed, "proxies")
-        val providersBlock = extractYamlTopSection(trimmed, "proxy-providers")
+    private fun buildConfigYaml(rawSubYaml: String, workDir: File, fetchMeta: String): BuiltConfig {
+        val normalized = rawSubYaml
+            .removePrefix("\uFEFF")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .trim()
+        val preview = buildSubPreview(normalized)
+
+        val lowerStart = normalized.take(200).lowercase()
+        if (lowerStart.contains("<!doctype html") || lowerStart.contains("<html")) {
+            throw IllegalStateException("По ссылке подписки вернулась HTML-страница, а не YAML ($fetchMeta).\nНачало ответа:\n$preview")
+        }
+
+        val proxiesBlock = extractYamlTopSection(normalized, "proxies")
+        val providersBlock = extractYamlTopSection(normalized, "proxy-providers")
+        val anchorBlocks = extractAnchorSections(normalized)
+
         val proxyCount = countYamlProxyEntries(proxiesBlock)
-        val hasProviders = providersBlock.isNotBlank() && providersBlock.contains("url:")
-        val summary = "Размер YAML: ${trimmed.length} байт, proxies: $proxyCount, proxy-providers: ${if (hasProviders) "да" else "нет"}"
+        val providerNames = extractProviderNames(providersBlock)
+        val hasProviders = providersBlock.isNotBlank() && (providersBlock.contains("url:") || providersBlock.contains("path:"))
+
+        if (hasProviders) {
+            ensureProviderDirs(providersBlock, workDir)
+        }
+
+        val summary = "$fetchMeta | proxies: $proxyCount | proxy-providers: ${if (hasProviders) providerNames.joinToString(",").ifBlank { "да" } else "нет"}"
 
         if (proxyCount == 0 && !hasProviders) {
-            val looksLikeUriList = trimmed.startsWith("vless://") ||
-                trimmed.startsWith("vmess://") ||
-                trimmed.startsWith("trojan://") ||
-                trimmed.startsWith("ss://")
-            val looksBase64 = !trimmed.contains(":") && trimmed.length > 40
+            val looksLikeUriList = normalized.startsWith("vless://") ||
+                normalized.startsWith("vmess://") ||
+                normalized.startsWith("trojan://") ||
+                normalized.startsWith("ss://") ||
+                normalized.startsWith("hysteria2://") ||
+                normalized.startsWith("hy2://")
+            val looksBase64 = !normalized.contains(":") && normalized.length > 40
             val hint = when {
-                looksLikeUriList -> "Подписка отдала список ссылок (vless/vmess/trojan), а не Clash/Mihomo YAML. Используйте ссылку подписки с ?format=clash."
-                looksBase64 -> "Подписка вернула Base64 вместо Clash/Mihomo YAML. Нужна ссылка формата Clash Meta / Mihomo."
-                else -> "В подписке найдено 0 реальных серверов ($summary). Проверьте ссылку подписки."
+                looksLikeUriList -> "Ссылка отдаёт список ссылок (vless/vmess/trojan/ss), а не Clash/Mihomo YAML. Нужна ссылка формата Clash / Mihomo (YAML)."
+                looksBase64 -> "Ссылка отдаёт Base64 вместо Clash/Mihomo YAML. Нужна ссылка формата Clash / Mihomo (YAML)."
+                else -> "В файле подписки не найдены блоки proxies: или proxy-providers: ($summary).\nНачало файла:\n$preview"
             }
             throw IllegalStateException(hint)
         }
+
         val cfg = buildString {
             appendLine("mixed-port: $DEFAULT_MIHOMO_PORT")
             appendLine("bind-address: 127.0.0.1")
@@ -245,10 +429,8 @@ object MihomoManager {
             appendLine("log-level: info")
             appendLine("ipv6: false")
             appendLine("unified-delay: true")
-            appendLine("tcp-concurrent: true")
             appendLine("find-process-mode: off")
             appendLine("geodata-mode: false")
-            appendLine("global-client-fingerprint: chrome")
             appendLine("external-controller: 127.0.0.1:$DEFAULT_API_PORT")
             appendLine()
             appendLine("dns:")
@@ -257,18 +439,21 @@ object MihomoManager {
             appendLine("  enhanced-mode: normal")
             appendLine("  default-nameserver:")
             appendLine("    - 77.88.8.8")
-            appendLine("    - 223.5.5.5")
+            appendLine("    - 1.1.1.1")
             appendLine("    - 8.8.8.8")
             appendLine("  proxy-server-nameserver:")
             appendLine("    - 77.88.8.8")
-            appendLine("    - 223.5.5.5")
+            appendLine("    - 1.1.1.1")
             appendLine("    - 8.8.8.8")
             appendLine("  nameserver:")
-            appendLine("    - https://dns.google/dns-query")
-            appendLine("    - https://1.1.1.1/dns-query")
             appendLine("    - 77.88.8.8")
+            appendLine("    - 1.1.1.1")
             appendLine("    - 8.8.8.8")
             appendLine()
+            if (anchorBlocks.isNotBlank()) {
+                appendLine(anchorBlocks)
+                appendLine()
+            }
             if (proxyCount > 0) {
                 appendLine(proxiesBlock)
                 appendLine()
@@ -280,16 +465,47 @@ object MihomoManager {
             appendLine("proxy-groups:")
             appendLine("  - name: $GROUP_NAME")
             appendLine("    type: select")
-            appendLine("    include-all: true")
+            if (proxyCount > 0) {
+                appendLine("    include-all: true")
+            }
+            if (providerNames.isNotEmpty()) {
+                appendLine("    use:")
+                providerNames.forEach { pn ->
+                    val safe = pn.replace("\"", "\\\"")
+                    appendLine("      - \"$safe\"")
+                }
+            } else if (proxyCount == 0 && hasProviders) {
+                appendLine("    include-all: true")
+            }
             appendLine()
             appendLine("rules:")
             appendLine("  - MATCH,$GROUP_NAME")
         }
-        return cfg to summary
+
+        return BuiltConfig(
+            yaml = cfg,
+            summary = summary,
+            proxyCount = proxyCount,
+            providerNames = providerNames,
+            subPreview = preview
+        )
     }
 
-    private fun apiRequest(method: String, path: String, jsonBody: String? = null, timeoutMs: Int = 4500): String? {
+    private fun runConfigTest(bin: File, workDir: File, cfgFile: File): String {
         return runCatching {
+            val pb = ProcessBuilder(bin.absolutePath, "-t", "-d", workDir.absolutePath, "-f", cfgFile.absolutePath)
+                .directory(workDir)
+                .redirectErrorStream(true)
+            val p = pb.start()
+            val out = p.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            p.waitFor(6, TimeUnit.SECONDS)
+            if (p.isAlive) p.destroyForcibly()
+            sanitizeSecrets(out.trim()).takeLast(700)
+        }.getOrElse { "Не удалось запустить тест -t: ${it.message}" }
+    }
+
+    private fun apiRequestWithCode(method: String, path: String, jsonBody: String? = null, timeoutMs: Int = 4500): Pair<Int, String> {
+        return try {
             val conn = (URL("$API_BASE$path").openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = timeoutMs
@@ -303,22 +519,27 @@ object MihomoManager {
                 conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
             }
             val code = conn.responseCode
-            val text = if (code in 200..299) {
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } else {
-                null
-            }
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             conn.disconnect()
-            text
-        }.getOrNull()
+            code to text
+        } catch (e: Exception) {
+            -1 to (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun apiRequest(method: String, path: String, jsonBody: String? = null, timeoutMs: Int = 4500): String? {
+        val (code, body) = apiRequestWithCode(method, path, jsonBody, timeoutMs)
+        return if (code in 200..299) body else null
     }
 
     private fun closeAllConnections() {
         runCatching { apiRequest("DELETE", "/connections", timeoutMs = 1500) }
     }
 
-    private fun refreshProviders() {
-        val raw = apiRequest("GET", "/providers/proxies", timeoutMs = 4000) ?: return
+    private fun refreshProviders(): String {
+        val (code, raw) = apiRequestWithCode("GET", "/providers/proxies", timeoutMs = 5000)
+        if (code !in 200..299) return "providers GET HTTP $code: ${raw.take(120)}"
         val names = runCatching {
             val provObj = JSONObject(raw).optJSONObject("providers") ?: return@runCatching emptyList()
             buildList {
@@ -331,27 +552,113 @@ object MihomoManager {
                 }
             }
         }.getOrDefault(emptyList())
+        if (names.isEmpty()) return "providers: список пуст"
+        val notes = mutableListOf<String>()
         for (name in names) {
             val enc = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
-            apiRequest("PUT", "/providers/proxies/$enc", timeoutMs = 8000)
+            val (putCode, putBody) = apiRequestWithCode("PUT", "/providers/proxies/$enc", timeoutMs = 15000)
+            notes.add("$name→HTTP $putCode${if (putCode !in 200..299 && putBody.isNotBlank()) " (${putBody.take(80)})" else ""}")
+        }
+        return "providers PUT: ${notes.joinToString("; ")}"
+    }
+
+    private fun collectDebugSnapshot(cfg: BuiltConfig, providerNote: String, bin: File?, workDir: File, cfgFile: File): String {
+        val (gCode, gRaw) = apiRequestWithCode("GET", "/proxies/$GROUP_NAME", timeoutMs = 3000)
+        val (pCode, pRaw) = apiRequestWithCode("GET", "/proxies", timeoutMs = 3000)
+        val (prCode, prRaw) = apiRequestWithCode("GET", "/providers/proxies", timeoutMs = 3000)
+        val groupAll = if (gCode in 200..299) {
+            runCatching {
+                val arr = JSONObject(gRaw).optJSONArray("all") ?: JSONArray()
+                val items = (0 until arr.length()).map { arr.optString(it) }
+                "${items.size} шт.: ${items.take(8).joinToString(", ")}"
+            }.getOrDefault("ошибка JSON")
+        } else "HTTP $gCode (${gRaw.take(80)})"
+
+        val rootProxies = if (pCode in 200..299) {
+            runCatching {
+                val obj = JSONObject(pRaw).optJSONObject("proxies") ?: JSONObject()
+                val names = mutableListOf<String>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val t = obj.optJSONObject(k)?.optString("type", "").orEmpty().uppercase()
+                    if (t.isNotBlank() && !PSEUDO_OR_GROUP_TYPES.contains(t)) {
+                        names.add("$k[$t]")
+                    }
+                }
+                "${names.size} реал.: ${names.take(6).joinToString(", ")}"
+            }.getOrDefault("ошибка JSON")
+        } else "HTTP $pCode (${pRaw.take(80)})"
+
+        val provSummary = if (prCode in 200..299) {
+            runCatching {
+                val obj = JSONObject(prRaw).optJSONObject("providers") ?: JSONObject()
+                val list = mutableListOf<String>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val pObj = obj.optJSONObject(k)
+                    val cnt = pObj?.optJSONArray("proxies")?.length() ?: 0
+                    val veh = pObj?.optString("vehicleType", "") ?: ""
+                    list.add("$k($veh:$cnt)")
+                }
+                list.joinToString(", ")
+            }.getOrDefault("ошибка JSON")
+        } else "HTTP $prCode"
+
+        val configTest = if (bin != null && cfgFile.exists()) runConfigTest(bin, workDir, cfgFile) else "—"
+        return buildString {
+            appendLine("Подписка: ${cfg.summary}")
+            if (providerNote.isNotBlank()) appendLine(providerNote)
+            appendLine("YT_ACTIVE all: $groupAll")
+            appendLine("/proxies: $rootProxies")
+            appendLine("/providers/proxies: $provSummary")
+            if (configTest.isNotBlank() && configTest != "—") {
+                appendLine("Проверка конфига (-t): $configTest")
+            }
+            appendLine("Начало подписки:")
+            append(cfg.subPreview)
         }
     }
 
     private fun refreshNodesList(): List<String> {
-        val raw = apiRequest("GET", "/proxies/$GROUP_NAME", timeoutMs = 4000) ?: return candidateNodes
-        val pseudoNodes = setOf("DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "GLOBAL", GROUP_NAME.uppercase())
-        val all = runCatching {
-            val j = JSONObject(raw)
-            val arr: JSONArray = j.optJSONArray("all") ?: JSONArray()
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val name = arr.optString(i, "").trim()
-                    if (name.isNotBlank() && !pseudoNodes.contains(name.uppercase())) {
-                        add(name)
+        val rawGroup = apiRequest("GET", "/proxies/$GROUP_NAME", timeoutMs = 4000)
+        val fromGroup = if (rawGroup != null) {
+            runCatching {
+                val arr: JSONArray = JSONObject(rawGroup).optJSONArray("all") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val name = arr.optString(i, "").trim()
+                        if (name.isNotBlank() && !PSEUDO_NAMES.contains(name.uppercase())) {
+                            add(name)
+                        }
                     }
                 }
-            }
-        }.getOrDefault(emptyList())
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val all = if (fromGroup.isNotEmpty()) {
+            fromGroup
+        } else {
+            // Fallback: inspect /proxies directly in case YT_ACTIVE didn't enumerate them yet
+            val rawRoot = apiRequest("GET", "/proxies", timeoutMs = 4000)
+            if (rawRoot != null) {
+                runCatching {
+                    val obj = JSONObject(rawRoot).optJSONObject("proxies") ?: JSONObject()
+                    buildList {
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val t = obj.optJSONObject(k)?.optString("type", "").orEmpty().uppercase()
+                            if (k.isNotBlank() && !PSEUDO_NAMES.contains(k.uppercase()) && !PSEUDO_OR_GROUP_TYPES.contains(t)) {
+                                add(k)
+                            }
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            } else emptyList()
+        }
+
         if (all.isNotEmpty()) {
             val realNodes = all.filterNot { isInfoPlaceholderNode(it) }
             val filtered = if (realNodes.isNotEmpty()) realNodes else all
@@ -380,21 +687,9 @@ object MihomoManager {
 
     private fun switchToNode(nodeName: String, index: Int, total: Int, statusHint: String = ""): Boolean {
         val body = JSONObject().put("name", nodeName).toString()
-        val ok = runCatching {
-            val conn = (URL("$API_BASE/proxies/$GROUP_NAME").openConnection() as HttpURLConnection).apply {
-                requestMethod = "PUT"
-                connectTimeout = 3000
-                readTimeout = 3000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            conn.disconnect()
-            code in 200..299
-        }.getOrDefault(false)
+        val (code, _) = apiRequestWithCode("PUT", "/proxies/$GROUP_NAME", body, timeoutMs = 3000)
+        val ok = code in 200..299
         if (ok) {
-            // Immediately drop stale broken tunnels so yt-dlp connects through the new server!
             closeAllConnections()
             currentNodeIdx = index
             _state.value = _state.value.copy(
@@ -411,10 +706,6 @@ object MihomoManager {
         return ok
     }
 
-    /**
-     * Tests candidate nodes in parallel (6 at a time) specifically against YouTube,
-     * sorts working nodes fastest-first, and switches YT_ACTIVE to the fastest one.
-     */
     suspend fun selectFastestWorkingNode(
         limitToTest: Int = 32,
         onStatus: ((String) -> Unit)? = null
@@ -455,7 +746,6 @@ object MihomoManager {
 
         responsiveNodesCount = results.size
         if (results.isEmpty()) {
-            // None replied to generate_204; still cycle through all nodes during yt-dlp extraction
             switchToNode(nodes.first(), 0, nodes.size, "Сервер 1/${nodes.size}: ${nodes.first()} (пинг пуст, пробую напрямую)")
             return@withContext nodes.first()
         }
@@ -470,9 +760,6 @@ object MihomoManager {
         best
     }
 
-    /**
-     * Cycles to the next server in the subscription for video-stream failover.
-     */
     suspend fun switchToNextNode(reason: String = "повтор через другой сервер"): String? = withContext(Dispatchers.IO) {
         val nodes = if (candidateNodes.isNotEmpty()) candidateNodes else refreshNodesList()
         if (nodes.isEmpty()) return@withContext null
@@ -492,32 +779,36 @@ object MihomoManager {
     fun maxFailoverAttempts(): Int {
         val total = candidateNodes.size
         if (total <= 0) return 1
-        // Try all nodes that passed YouTube probe (minimum 6, up to 20)
         return maxOf(responsiveNodesCount, minOf(total, 12)).coerceIn(1, minOf(total, 20))
     }
 
     private fun startEmbeddedProcessLocked(context: Context, settings: AppSettings, autoManaged: Boolean): Boolean {
         val hasBin = findMihomoBinary(context) != null
+
+        // Reuse ONLY if our Mihomo port + API are open AND actually have real nodes!
         if (isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_MIHOMO_PORT)) {
             val apiReady = isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_API_PORT)
-            val nodes = if (apiReady) refreshNodesList() else emptyList()
-            _state.value = MihomoState(
-                running = true,
-                reachable = true,
-                embeddedAvailable = hasBin,
-                activeNode = lastGoodNode ?: nodes.firstOrNull() ?: "127.0.0.1:$DEFAULT_MIHOMO_PORT",
-                nodeIndex = if (nodes.isNotEmpty()) (currentNodeIdx.coerceAtLeast(0) + 1) else 0,
-                nodeCount = nodes.size,
-                workingCount = responsiveNodesCount,
-                statusText = if (process?.isAlive == true) {
-                    "Mihomo запущен (${nodes.size} серв., cookies выкл.)"
-                } else {
-                    "Внешний прокси активен на :$DEFAULT_MIHOMO_PORT"
-                },
-                lastError = "",
-                autoManaged = _state.value.autoManaged && process?.isAlive == true
-            )
-            return true
+            if (apiReady) {
+                val nodes = refreshNodesList()
+                if (nodes.isNotEmpty()) {
+                    _state.value = _state.value.copy(
+                        running = true,
+                        reachable = true,
+                        embeddedAvailable = hasBin,
+                        activeNode = lastGoodNode?.takeIf { nodes.contains(it) } ?: nodes.first(),
+                        nodeIndex = (currentNodeIdx.coerceAtLeast(0) + 1).coerceAtMost(nodes.size),
+                        nodeCount = nodes.size,
+                        workingCount = responsiveNodesCount,
+                        statusText = "Mihomo запущен (${nodes.size} серв., cookies выкл.)",
+                        lastError = "",
+                        autoManaged = _state.value.autoManaged && process?.isAlive == true
+                    )
+                    return true
+                }
+            }
+            // Port is open with 0 real nodes (stale/broken core) — kill ours and restart cleanly
+            stopProcessLocked()
+            runCatching { Thread.sleep(250) }
         }
 
         val bin = findMihomoBinary(context)
@@ -558,13 +849,16 @@ object MihomoManager {
         val logFile = File(workDir, "mihomo.log")
         lastLogFile = logFile
 
-        val rawSub = try {
+        val subFetch = try {
             val fresh = downloadSubscriptionYaml(settings.subUrl)
-            cachedSubFile.writeText(fresh, Charsets.UTF_8)
+            cachedSubFile.writeText(fresh.body, Charsets.UTF_8)
             fresh
         } catch (e: Exception) {
             if (cachedSubFile.exists() && cachedSubFile.length() > 20) {
-                cachedSubFile.readText(Charsets.UTF_8)
+                SubFetchResult(
+                    body = cachedSubFile.readText(Charsets.UTF_8),
+                    meta = "кэш (${cachedSubFile.length()} байт; ошибка сети: ${e.message?.take(80)})"
+                )
             } else {
                 val err = "Не удалось скачать подписку: ${e.message ?: "проверьте ссылку и интернет"}"
                 _state.value = MihomoState(
@@ -579,8 +873,8 @@ object MihomoManager {
         }
 
         return try {
-            val (cfgYaml, subSummary) = buildConfigYaml(rawSub)
-            cfgFile.writeText(cfgYaml, Charsets.UTF_8)
+            val built = buildConfigYaml(subFetch.body, workDir, subFetch.meta)
+            cfgFile.writeText(built.yaml, Charsets.UTF_8)
 
             stopProcessLocked()
             runCatching { logFile.writeText("") }
@@ -593,7 +887,7 @@ object MihomoManager {
 
             var proxyOpen = false
             var apiOpen = false
-            repeat(36) {
+            repeat(40) {
                 if (!proxyOpen) proxyOpen = isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_MIHOMO_PORT, 250)
                 if (!apiOpen) apiOpen = isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_API_PORT, 250)
                 if (proxyOpen && apiOpen) return@repeat
@@ -603,27 +897,37 @@ object MihomoManager {
 
             if (proxyOpen) {
                 var nodes = emptyList<String>()
+                var providerNote = ""
                 if (apiOpen) {
-                    // Force HTTP/file proxy-providers to fetch immediately if present
-                    if (subSummary.contains("proxy-providers: да")) {
-                        refreshProviders()
+                    if (built.providerNames.isNotEmpty() || built.summary.contains("proxy-providers:") && !built.summary.contains("proxy-providers: нет")) {
+                        providerNote = refreshProviders()
                     }
-                    repeat(16) {
+                    repeat(18) {
                         nodes = refreshNodesList()
                         if (nodes.isNotEmpty()) return@repeat
                         Thread.sleep(600)
                     }
                 }
                 if (nodes.isEmpty()) {
+                    val debugSnap = collectDebugSnapshot(built, providerNote, bin, workDir, cfgFile)
                     stopProcessLocked()
-                    val err = "Подписка загружена ($subSummary), но Mihomo не нашёл ни одного реального сервера (только заглушка COMPATIBLE). Проверьте «Лог Mihomo» или используйте системный VPN."
+                    val shortReason = when {
+                        providerNote.contains("HTTP 4") || providerNote.contains("HTTP 5") || providerNote.contains("HTTP -1") ->
+                            "Mihomo не смог загрузить провайдер из подписки ($providerNote)"
+                        built.proxyCount > 0 ->
+                            "В подписке есть ${built.proxyCount} записей proxies:, но Mihomo не смог их подключить (см. детали ниже)"
+                        else ->
+                            "Mihomo запустился, но не нашёл ни одного рабочего сервера (${built.summary})"
+                    }
                     _state.value = MihomoState(
                         running = false,
                         reachable = false,
                         embeddedAvailable = true,
-                        statusText = err,
-                        lastError = err,
-                        lastSubSummary = subSummary
+                        nodeCount = 0,
+                        statusText = shortReason,
+                        lastError = shortReason,
+                        lastSubSummary = built.summary,
+                        lastDebugDetails = debugSnap
                     )
                     return false
                 }
@@ -638,44 +942,54 @@ object MihomoManager {
                     nodeCount = nodes.size,
                     statusText = "Mihomo ВКЛ (${nodes.size} серв., cookies выкл.)",
                     lastError = "",
-                    lastSubSummary = subSummary,
+                    lastSubSummary = built.summary,
+                    lastDebugDetails = "",
                     autoManaged = autoManaged
                 )
                 true
             } else {
+                val cfgCheck = runConfigTest(bin, workDir, cfgFile)
                 val tailErr = runCatching {
-                    if (logFile.exists()) logFile.readText().takeLast(320).trim() else ""
+                    if (logFile.exists()) sanitizeSecrets(logFile.readText()).takeLast(320).trim() else ""
                 }.getOrDefault("")
                 stopProcessLocked()
-                val err = "Mihomo не запустился на :$DEFAULT_MIHOMO_PORT${if (tailErr.isNotBlank()) ": $tailErr" else " (см. Лог Mihomo)"}"
+                val err = "Mihomo не запустился на :$DEFAULT_MIHOMO_PORT${if (tailErr.isNotBlank()) ": $tailErr" else " ($cfgCheck)"}"
                 _state.value = MihomoState(
                     running = false,
                     reachable = false,
                     embeddedAvailable = true,
                     statusText = err,
                     lastError = err,
-                    lastSubSummary = subSummary
+                    lastSubSummary = built.summary,
+                    lastDebugDetails = "Проверка конфига (-t):\n$cfgCheck\n\nНачало подписки:\n${built.subPreview}"
                 )
                 false
             }
         } catch (e: Exception) {
             stopProcessLocked()
-            val err = "Ошибка запуска Mihomo: ${e.message ?: "неизвестно"}"
+            val err = e.message ?: "Ошибка запуска Mihomo"
             _state.value = MihomoState(
                 running = false,
                 reachable = false,
                 embeddedAvailable = true,
                 statusText = err,
-                lastError = err
+                lastError = err,
+                lastDebugDetails = err
             )
             false
         }
     }
 
     private fun stopProcessLocked() {
-        runCatching {
-            process?.destroy()
-            process = null
+        val p = process
+        process = null
+        if (p != null) {
+            runCatching { p.destroy() }
+            runCatching {
+                if (!p.waitFor(500, TimeUnit.MILLISECONDS)) {
+                    p.destroyForcibly()
+                }
+            }
         }
     }
 
@@ -707,7 +1021,6 @@ object MihomoManager {
         val left = activeLeases.decrementAndGet().coerceAtLeast(0)
         if (left == 0 && settings.autoMihomoLifecycle) {
             idleStopJob?.cancel()
-            // Keep Mihomo warm for 60s so tapping "Скачать сейчас" reuses the active working node instantly!
             idleStopJob = managerScope.launch {
                 delay(IDLE_GRACE_MS)
                 if (activeLeases.get() == 0) {
@@ -790,7 +1103,7 @@ object MihomoManager {
         idleStopJob?.cancel()
         idleStopJob = null
         val started = lifecycleMutex.withLock {
-            if (process?.isAlive == true || _state.value.running) {
+            if (process?.isAlive == true || (_state.value.running && _state.value.nodeCount > 0)) {
                 stopProcessLocked()
                 _state.value = MihomoState(
                     running = false,
@@ -818,7 +1131,7 @@ object MihomoManager {
                 } else null
             }
             "mihomo_sub" -> {
-                if (isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_MIHOMO_PORT)) DEFAULT_MIHOMO_URL else null
+                if (isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_MIHOMO_PORT) && _state.value.nodeCount > 0) DEFAULT_MIHOMO_URL else null
             }
             else -> null
         }

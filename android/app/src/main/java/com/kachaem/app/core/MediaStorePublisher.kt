@@ -114,9 +114,11 @@ object MediaStorePublisher {
         }
 
         // Try MediaStore lookup for "Downloads/<subDir>/<fileName>" on Android 10+
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cleanHint.startsWith("Downloads/")) {
-            val fileName = cleanHint.substringAfterLast('/')
-            val relDir = cleanHint.substringBeforeLast('/') + "/"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && (cleanHint.startsWith("Downloads/") || cleanHint.startsWith("Download/"))) {
+            val subAndFile = cleanHint.removePrefix("Downloads/").removePrefix("Download/")
+            val fileName = subAndFile.substringAfterLast('/')
+            val subDir = if (subAndFile.contains('/')) subAndFile.substringBeforeLast('/') else ""
+            val relDir = if (subDir.isNotBlank()) "${Environment.DIRECTORY_DOWNLOADS}/$subDir/" else "${Environment.DIRECTORY_DOWNLOADS}/"
             runCatching {
                 val projection = arrayOf(MediaStore.MediaColumns._ID)
                 val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?"

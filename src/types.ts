@@ -115,10 +115,10 @@ export interface AppSettings {
   AutoUpdateTools: boolean;
 }
 
-export const PLATFORM_VERSION = '2026.8';
-export const ENGINE_VERSION = 'v3.35';
-export const STUDIO_VERSION = '2.9';
-export const ANDROID_VERSION = '1.7';
+export const PLATFORM_VERSION = '2026.9';
+export const ENGINE_VERSION = 'v3.36';
+export const STUDIO_VERSION = '2.10';
+export const ANDROID_VERSION = '1.8';
 
 export const BUILT_IN_PROFILES: ProfileItem[] = [
   {

@@ -158,7 +158,32 @@ class DownloadForegroundService : Service() {
                 val maxParallel = settings.maxParallel.coerceIn(1, 6)
                 val pending = QueueStore.tasks.value.filter { it.status == TaskStatus.PENDING && !runningIds.contains(it.id) }
                 if (pending.isNotEmpty()) {
-                    MihomoManager.ensureRunningForQueue(this@DownloadForegroundService, settings)
+                    val hasPendingVideo = pending.any { it.kind == TaskKind.VIDEO }
+                    if (hasPendingVideo && settings.proxyMode == "mihomo_sub") {
+                        val ok = MihomoManager.ensureRunningForQueue(this@DownloadForegroundService, settings)
+                        if (!ok) {
+                            val mErr = MihomoManager.state.value.lastError.ifBlank {
+                                MihomoManager.state.value.statusText.ifBlank { "Mihomo не запустился" }
+                            }
+                            pending.filter { it.kind == TaskKind.VIDEO }.forEach { vt ->
+                                QueueStore.updateTask(vt.id) {
+                                    it.copy(
+                                        status = TaskStatus.ERROR,
+                                        speedText = "",
+                                        stageText = "Ошибка Mihomo",
+                                        errorText = "Mihomo не запустился: $mErr\nОткройте «Проверка» → «Запустить диагностику и автолечение»."
+                                    )
+                                }
+                            }
+                            val remainingTorrents = pending.filter { it.kind == TaskKind.TORRENT }
+                            val tSlots = (maxParallel - runningIds.size).coerceAtLeast(0)
+                            remainingTorrents.take(tSlots).forEach { launchTask(it) }
+                            checkIdleStop()
+                            return@withLock
+                        }
+                    } else if (settings.proxyMode == "local") {
+                        MihomoManager.ensureRunningForQueue(this@DownloadForegroundService, settings)
+                    }
                 }
                 val slots = (maxParallel - runningIds.size).coerceAtLeast(0)
                 pending.take(slots).forEach { task ->

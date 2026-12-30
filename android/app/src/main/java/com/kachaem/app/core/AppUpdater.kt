@@ -37,7 +37,7 @@ object AppUpdater {
         var current = rawUrl
         repeat(6) {
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
+                instanceFollowRedirects = false
                 connectTimeout = timeoutMs
                 readTimeout = 30000
                 setRequestProperty("User-Agent", "Kachaem-Android/${BuildConfig.VERSION_NAME}")
@@ -49,7 +49,7 @@ object AppUpdater {
                 if (next.isNullOrBlank()) {
                     throw IllegalStateException("Пустое перенаправление при загрузке обновления ($code)")
                 }
-                current = next
+                current = URL(URL(current), next).toString()
             } else {
                 return conn
             }

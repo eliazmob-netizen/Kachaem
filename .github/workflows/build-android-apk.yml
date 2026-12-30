@@ -84,7 +84,7 @@ jobs:
       - name: Prepare APK and update.json
         id: apk
         run: |
-          VER_NAME="1.7"
+          VER_NAME="1.8"
           APK_FILE="kachaem-android-v${VER_NAME}.apk"
           cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
           SIZE="$(ls -lh "$APK_FILE" | awk '{print $5}')"
@@ -99,7 +99,7 @@ jobs:
             "versionCode": ${VERSION_CODE},
             "versionName": "${VER_NAME} (b${{ github.run_number }})",
             "apkUrl": "${APK_URL}",
-            "notes": "Агент автодиагностики и самолечения, исправление заглушки Mihomo COMPATIBLE, автоподбор клиентов YouTube (android_vr/tv/ios/mweb) от ошибки 403 и автообновление yt-dlp"
+            "notes": "Исправлен парсер подписок Mihomo (списки с нулевым отступом, YAML-якоря, proxy-providers, простой DNS без блокировок DoH), убран ложный статус 127.0.0.1:7890 и расширена диагностика"
           }
           EOF
           echo "file=$APK_FILE" >> "$GITHUB_OUTPUT"
@@ -114,7 +114,7 @@ jobs:
           tag_name: ${{ steps.apk.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: "Качаем Android v${{ steps.apk.outputs.ver }} (сборка #${{ github.run_number }}, код ${{ env.VERSION_CODE }})"
-          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}, подпись: `${{ steps.signing.outputs.mode }}`). Android 1.7: встроенный агент автодиагностики («ИИ-доктор») с отчётом для копирования, фильтр фейкового узла COMPATIBLE в Mihomo, автоподбор player_client от 403 Forbidden, автообновление yt-dlp (NIGHTLY/STABLE) и предупреждение о двойном туннеле VPN + Mihomo."
+          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}, подпись: `${{ steps.signing.outputs.mode }}`). Android 1.8: исправлен разбор Mihomo YAML (поддержка списков без отступа, якорей и proxy-providers), переведён DNS на прямые IP (как на Windows), убран ложный зелёный статус на пустом порту 7890, добавлен тест конфига `-t` и подробный вывод диагностики."
           files: |
             ${{ steps.apk.outputs.file }}
             update.json
