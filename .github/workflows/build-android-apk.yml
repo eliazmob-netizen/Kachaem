@@ -28,19 +28,83 @@ jobs:
           gradle-version: '8.9'
 
       - name: Bundle real Mihomo Android core (arm64-v8a & armeabi-v7a)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VER="$(curl -fsSL https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | grep -oE '"tag_name"\s*:\s*"[^"]+"' | head -n1 | cut -d'"' -f4)"
+          FALLBACK_VER="v1.19.36"
+
+          resolve_latest_ver() {
+            local url="" ver=""
+            # 1) Prefer web redirect (does not consume api.github.com rate limit)
+            url="$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest || true)"
+            ver="$(printf '%s\n' "$url" | sed -n 's#.*/tag/\([^/?#]*\).*#\1#p' | head -n1)"
+            if [[ "$ver" =~ ^v[0-9] ]]; then
+              printf '%s\n' "$ver"
+              return 0
+            fi
+
+            # 2) Fallback to authenticated GitHub API
+            if [[ -n "${GH_TOKEN:-}" ]]; then
+              ver="$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
+                | grep -oE '"tag_name"\s*:\s*"[^"]+"' | head -n1 | cut -d'"' -f4 || true)"
+              if [[ "$ver" =~ ^v[0-9] ]]; then
+                printf '%s\n' "$ver"
+                return 0
+              fi
+            fi
+
+            # 3) Verified pinned fallback release
+            echo "::warning::Could not resolve latest MetaCubeX/mihomo tag dynamically; using fallback ${FALLBACK_VER}." >&2
+            printf '%s\n' "$FALLBACK_VER"
+          }
+
+          download_core() {
+            local ver="$1"
+            local asset="$2"
+            local dest="$3"
+            local tmp_gz="${RUNNER_TEMP:-/tmp}/${asset}"
+            rm -f "$tmp_gz" "$dest"
+            if ! curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 20 \
+              "https://github.com/MetaCubeX/mihomo/releases/download/${ver}/${asset}" \
+              -o "$tmp_gz"; then
+              rm -f "$tmp_gz"
+              return 1
+            fi
+            if ! gzip -t "$tmp_gz" || ! gunzip -fc "$tmp_gz" > "$dest"; then
+              rm -f "$tmp_gz" "$dest"
+              return 1
+            fi
+            rm -f "$tmp_gz"
+            chmod +x "$dest" || return 1
+            test -s "$dest" || return 1
+          }
+
+          bundle_pair() {
+            local ver="$1"
+            download_core "$ver" "mihomo-android-arm64-v8-${ver}.gz" "android/app/src/main/jniLibs/arm64-v8a/libmihomo.so" || return 1
+            download_core "$ver" "mihomo-android-armv7-${ver}.gz" "android/app/src/main/jniLibs/armeabi-v7a/libmihomo.so" || return 1
+          }
+
+          VER="$(resolve_latest_ver)"
           echo "Bundling MetaCubeX/mihomo version: $VER"
           mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/armeabi-v7a
-          curl -fSL "https://github.com/MetaCubeX/mihomo/releases/download/${VER}/mihomo-android-arm64-v8-${VER}.gz" -o mihomo-arm64.gz
-          gunzip -f mihomo-arm64.gz
-          mv mihomo-arm64 android/app/src/main/jniLibs/arm64-v8a/libmihomo.so
-          chmod +x android/app/src/main/jniLibs/arm64-v8a/libmihomo.so
-          curl -fSL "https://github.com/MetaCubeX/mihomo/releases/download/${VER}/mihomo-android-armv7-${VER}.gz" -o mihomo-armv7.gz
-          gunzip -f mihomo-armv7.gz
-          mv mihomo-armv7 android/app/src/main/jniLibs/armeabi-v7a/libmihomo.so
-          chmod +x android/app/src/main/jniLibs/armeabi-v7a/libmihomo.so
+
+          if ! bundle_pair "$VER"; then
+            if [[ "$VER" != "$FALLBACK_VER" ]]; then
+              echo "::warning::Download failed for ${VER}; retrying with verified fallback ${FALLBACK_VER}."
+              VER="$FALLBACK_VER"
+              bundle_pair "$VER"
+            else
+              exit 1
+            fi
+          fi
+
+          echo "Bundled MetaCubeX/mihomo ${VER} successfully."
           ls -lh android/app/src/main/jniLibs/*/libmihomo.so
 
       - name: Decode persistent signing keystore (optional)
@@ -76,6 +140,10 @@ jobs:
       - name: Report Gradle error to summary (on failure)
         if: failure()
         run: |
+          if [ ! -f gradle_build.log ]; then
+            echo "### Build failed before Gradle started" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           echo "### Gradle Build Error" >> "$GITHUB_STEP_SUMMARY"
           echo '```text' >> "$GITHUB_STEP_SUMMARY"
           grep -nE '^(e:|FAILURE:|Execution failed|Caused by:|> .*)' gradle_build.log | tail -n 80 >> "$GITHUB_STEP_SUMMARY" || tail -n 80 gradle_build.log >> "$GITHUB_STEP_SUMMARY"
