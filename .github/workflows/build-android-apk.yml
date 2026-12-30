@@ -113,7 +113,7 @@ jobs:
         with:
           tag_name: ${{ steps.apk.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "Качаем Android v${{ steps.apk.outputs.ver }} (сборка #${{ github.run_number }}, код ${VERSION_CODE})"
+          name: "Качаем Android v${{ steps.apk.outputs.ver }} (сборка #${{ github.run_number }}, код ${{ env.VERSION_CODE }})"
           body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}, подпись: `${{ steps.signing.outputs.mode }}`). Android 1.7: встроенный агент автодиагностики («ИИ-доктор») с отчётом для копирования, фильтр фейкового узла COMPATIBLE в Mihomo, автоподбор player_client от 403 Forbidden, автообновление yt-dlp (NIGHTLY/STABLE) и предупреждение о двойном туннеле VPN + Mihomo."
           files: |
             ${{ steps.apk.outputs.file }}

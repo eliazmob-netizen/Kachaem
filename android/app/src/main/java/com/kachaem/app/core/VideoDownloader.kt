@@ -68,19 +68,19 @@ object VideoDownloader {
                 return@withContext Result.failure(IllegalStateException("Движок не инициализирован"))
             }
             val channels = if (preferNightly) {
-                listOf(YoutubeDL.UpdateChannel.NIGHTLY, YoutubeDL.UpdateChannel.STABLE)
+                listOf("NIGHTLY" to YoutubeDL.UpdateChannel.NIGHTLY, "STABLE" to YoutubeDL.UpdateChannel.STABLE)
             } else {
-                listOf(YoutubeDL.UpdateChannel.STABLE, YoutubeDL.UpdateChannel.NIGHTLY)
+                listOf("STABLE" to YoutubeDL.UpdateChannel.STABLE, "NIGHTLY" to YoutubeDL.UpdateChannel.NIGHTLY)
             }
             var lastEx: Exception? = null
-            for (ch in channels) {
+            for ((chLabel, ch) in channels) {
                 try {
                     val status = YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext, ch)
                     autoUpdatedThisSession = true
                     val ver = getVersion(context)
                     val msg = when (status) {
-                        YoutubeDL.UpdateStatus.DONE -> "yt-dlp обновлён до $ver (${ch.name})"
-                        YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Уже актуальный yt-dlp: $ver (${ch.name})"
+                        YoutubeDL.UpdateStatus.DONE -> "yt-dlp обновлён до $ver ($chLabel)"
+                        YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Уже актуальный yt-dlp: $ver ($chLabel)"
                         else -> "Обновление завершено ($ver): $status"
                     }
                     return@withContext Result.success(msg)
