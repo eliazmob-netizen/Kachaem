@@ -6,6 +6,7 @@ export type CookieMode = 'none' | 'file' | 'browser';
 export type EncoderMode = 'auto' | 'cpu' | 'amf' | 'nvenc' | 'qsv';
 export type LoopMode = 'off' | 'before_ask' | 'after_ask' | 'before_auto' | 'after_auto';
 export type AudioCodec = 'auto' | 'aac' | 'ac3' | 'mp3' | 'opus';
+export type LinkActionMode = 'auto' | 'prompt';
 
 export const AUDIO_CODEC_OPTIONS: { value: AudioCodec; label: string }[] = [
   { value: 'auto', label: 'Авто (как у оригинала)' },
@@ -113,12 +114,16 @@ export interface AppSettings {
   EmbedMetadata: boolean;
   CustomArgs: string;
   AutoUpdateTools: boolean;
+  LinkActionMode: LinkActionMode;
+  SubfolderTemplate: string;
+  FilenameTemplate: string;
+  CleanTitle: boolean;
 }
 
-export const PLATFORM_VERSION = '2026.9';
-export const ENGINE_VERSION = 'v3.36';
-export const STUDIO_VERSION = '2.10';
-export const ANDROID_VERSION = '1.8';
+export const PLATFORM_VERSION = '2026.10';
+export const ENGINE_VERSION = 'v3.37';
+export const STUDIO_VERSION = '2.11';
+export const ANDROID_VERSION = '1.9';
 
 export const BUILT_IN_PROFILES: ProfileItem[] = [
   {
@@ -292,6 +297,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   EmbedMetadata: true,
   CustomArgs: '',
   AutoUpdateTools: true,
+  LinkActionMode: 'auto',
+  SubfolderTemplate: '{channel}',
+  FilenameTemplate: '{date} - {title}',
+  CleanTitle: true,
 };
 
 export function getMergedProfiles(settings: AppSettings): ProfileItem[] {
@@ -330,6 +339,105 @@ export function getPolicyLabel(policy: ConvertPolicy, audioOnly?: boolean): stri
   if (policy === 'never') return 'Без конвертации';
   if (policy === 'always') return 'Всегда конвертировать';
   return 'По условию';
+}
+
+export function cleanVideoTitle(raw: string, forFileName = false): string {
+  if (!raw || !raw.trim()) return '';
+  let text = raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFE0F]/g, '')
+    .replace(/(?:https?:\/\/|www\.)\S+/gi, ' ')
+    .replace(/(?:^|\s)#[^\s#.,!?;:()\[\]{}"'«»—–-]+/g, ' ')
+    .replace(/#[\p{L}\p{N}_-]+/gu, ' ')
+    .replace(/_/g, ' ')
+    .replace(/[^\p{L}\p{N}\s.,!?;:\-–—()"'«»]/gu, ' ')
+    .replace(/[()[\]{}]+\s*[()[\]{}]+/g, ' ')
+    .replace(/([,!?;:])\s*\1+/g, '$1')
+    .replace(/(?:\s*[-–—]\s*){2,}/g, ' - ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s\-–—,;:./|]+|[\s\-–—,;:./|]+$/g, '');
+
+  if (!text) {
+    text = raw.replace(/[\\/*?"<>|]/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  }
+
+  if (forFileName) {
+    text = text
+      .replace(/:/g, ' -')
+      .replace(/[\\/*?"<>|]/g, ' ')
+      .replace(/["']/g, '')
+      .replace(/(?:\s*[-–—]\s*){2,}/g, ' - ')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^[\s.\-–—_,;:]+|[\s.\-–—_,;:]+$/g, '')
+      .slice(0, 130)
+      .replace(/^[\s.\-–—_,;:]+|[\s.\-–—_,;:]+$/g, '');
+  }
+
+  return text || 'video';
+}
+
+export function buildOutputPathPreview(
+  settings: Pick<AppSettings, 'SubfolderTemplate' | 'FilenameTemplate' | 'CleanTitle'>,
+  sampleRawTitle = '🔥 Куда исчезли рыцарские ордена? #история #shorts [HD]',
+  isPlaylist = false
+): string {
+  const titleStr = settings.CleanTitle
+    ? cleanVideoTitle(sampleRawTitle, true)
+    : sampleRawTitle.replace(/:/g, ' -').replace(/[\\/*?"<>|]/g, ' ').replace(/\s{2,}/g, ' ').trim() || 'video';
+
+  const tokens: Record<string, string> = {
+    title: titleStr,
+    channel: 'Redroom',
+    uploader: 'Егор Зырянов',
+    date: '2026.12.28',
+    year: '2026',
+    playlist: 'Средневековье',
+    index: isPlaylist ? '01' : '',
+    id: 'dQw4w9WgXcQ',
+    res: '1080p',
+  };
+
+  const apply = (tpl: string) =>
+    Object.entries(tokens).reduce((acc, [k, v]) => acc.split(`{${k}}`).join(v), tpl);
+
+  const subParts = (settings.SubfolderTemplate || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((s) => cleanVideoTitle(apply(s), true))
+    .filter((s) => s && s !== 'video');
+
+  const tplName = (settings.FilenameTemplate || '').trim() || '{date} - {title}';
+  let fileName = apply(tplName)
+    .replace(/:/g, ' -')
+    .replace(/[\\/*?"<>|]/g, ' ')
+    .replace(/(?:\s*[-–—]\s*){2,}/g, ' - ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s\-_.,]+|[\s\-_.,]+$/g, '');
+
+  if (!fileName) fileName = titleStr;
+  return subParts.length ? `${subParts.join('/')}/${fileName}.mp4` : `${fileName}.mp4`;
+}
+
+export function buildYtDlpOutputTemplate(
+  settings: Pick<AppSettings, 'SubfolderTemplate' | 'FilenameTemplate'>,
+  isPlaylist = false
+): string {
+  const mapToken = (tpl: string) =>
+    tpl
+      .split('{date}').join('%(upload_date>%Y.%m.%d,release_date>%Y.%m.%d|0000.00.00)s')
+      .split('{year}').join('%(upload_date>%Y,release_date>%Y|0000)s')
+      .split('{channel}').join('%(channel,uploader,creator|Канал)s')
+      .split('{uploader}').join('%(uploader,channel,creator|Автор)s')
+      .split('{title}').join('%(title).120s')
+      .split('{playlist}').join('%(playlist_title,channel,uploader|Видео)s')
+      .split('{index}').join('%(playlist_index&{:02d}|)s')
+      .split('{id}').join('%(id)s')
+      .split('{res}').join('%(height&{}p|)s');
+
+  const subTpl = (settings.SubfolderTemplate || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const rawNameTpl = (settings.FilenameTemplate || '').trim() || '{date} - {title}';
+  const nameTpl = isPlaylist && !rawNameTpl.includes('{index}') ? `{index} - ${rawNameTpl}` : rawNameTpl;
+  const fullTpl = subTpl ? `${subTpl}/${nameTpl}.%(ext)s` : `${nameTpl}.%(ext)s`;
+  return mapToken(fullTpl);
 }
 
 export function buildYtDlpCommand(opts: {
@@ -420,7 +528,7 @@ export function buildYtDlpCommand(opts: {
   const combined = [settings.CustomArgs, profile.CustomArgs, extraArgs].map((x) => x.trim()).filter(Boolean).join(' ');
   if (combined) parts.push(combined);
 
-  const outTpl = isPlaylist ? '%(playlist_title)s/%(playlist_index)02d - %(title).140s.%(ext)s' : '%(title).150s.%(ext)s';
+  const outTpl = buildYtDlpOutputTemplate(settings, isPlaylist);
   parts.push(`-o "${outTpl}"`);
   parts.push(`-- "${url.trim() || 'https://www.youtube.com/watch?v=VIDEO_ID'}"`);
 

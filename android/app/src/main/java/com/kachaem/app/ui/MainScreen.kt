@@ -1,6 +1,7 @@
 package com.kachaem.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -71,7 +72,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -84,7 +88,9 @@ import com.kachaem.app.core.AppUpdateInfo
 import com.kachaem.app.core.DoctorReport
 import com.kachaem.app.core.MediaStorePublisher
 import com.kachaem.app.core.MihomoManager
+import com.kachaem.app.core.TitleCleaner
 import com.kachaem.app.core.VideoDownloader
+import com.kachaem.app.core.rememberVideoThumbnail
 import com.kachaem.app.data.AppSettings
 import com.kachaem.app.data.AppVersions
 import com.kachaem.app.data.CheckSeverity
@@ -351,6 +357,7 @@ fun MainScreen(
                 },
                 tasks = tasks,
                 settings = settings,
+                activeProfileName = profiles.firstOrNull { it.id == settings.activeProfile }?.name ?: "Профиль",
                 mihomoState = mihomoState,
                 onStartStaged = onStartStaged,
                 onRetryTask = onRetryTask,
@@ -465,6 +472,7 @@ private fun QueueTab(
     onAdd: () -> Unit,
     tasks: List<DownloadTask>,
     settings: AppSettings,
+    activeProfileName: String,
     mihomoState: MihomoManager.MihomoState,
     onStartStaged: () -> Unit,
     onRetryTask: (String) -> Unit,
@@ -539,9 +547,18 @@ private fun QueueTab(
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(vertical = 11.dp)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(
+                            if (settings.linkActionMode == "auto") Icons.Default.PlayArrow else Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("Добавить ссылку", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (settings.linkActionMode == "auto") "Скачать сразу" else "Добавить и выбрать",
+                            maxLines = 1,
+                            softWrap = false,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                     if (tasks.any { it.status == TaskStatus.STAGED }) {
                         OutlinedButton(
@@ -555,6 +572,17 @@ private fun QueueTab(
                         }
                     }
                 }
+                Text(
+                    if (settings.linkActionMode == "auto") {
+                        "Автостарт по профилю: $activeProfileName"
+                    } else {
+                        "Режим: меню выбора потока или профиля перед загрузкой"
+                    },
+                    fontSize = 11.sp,
+                    color = Slate500,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -614,23 +642,74 @@ private fun QueueTab(
                 val isErr = task.status == TaskStatus.ERROR
                 val isDone = task.status == TaskStatus.DONE
                 val isRunning = task.status == TaskStatus.RUNNING
+                val thumbBitmap = if (task.kind == TaskKind.VIDEO) {
+                    rememberVideoThumbnail(task.thumbnailUrl, MihomoManager.activeProxyUrl(settings))
+                } else null
+                val hasThumbBg = thumbBitmap != null && !isDone
+
                 val badgeBg = when {
+                    hasThumbBg && isErr -> Color(0xCC991B1B)
+                    hasThumbBg && isRunning -> Color(0xCC1D4ED8)
+                    hasThumbBg -> Color(0x66FFFFFF)
                     isErr -> Red50
                     isDone -> Green50
                     isRunning -> Blue50
                     else -> BgSurface
                 }
                 val badgeFg = when {
+                    hasThumbBg -> Color.White
                     isErr -> Red700
                     isDone -> Green700
                     isRunning -> Blue600
                     else -> Slate700
                 }
+                val titleFg = if (hasThumbBg) Color.White else Slate900
+                val metaFg = if (hasThumbBg) Color(0xFFE2E8F0) else Slate500
+                val delTint = if (hasThumbBg) Color(0xFFE2E8F0) else Slate400
+                val progressTrack = if (hasThumbBg) Color(0x4DFFFFFF) else BgSurface
+                val progressColor = when {
+                    hasThumbBg && isErr -> Color(0xFFF87171)
+                    hasThumbBg -> Color(0xFF60A5FA)
+                    isErr -> Red700
+                    else -> Blue600
+                }
                 val isNetworkErr = task.errorText.contains("Connection refused", ignoreCase = true) ||
                     task.errorText.contains("Errno 111", ignoreCase = true) ||
                     task.errorText.contains("Errno 7", ignoreCase = true)
 
-                SectionCard {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = if (hasThumbBg) Slate900 else Color.White),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, if (hasThumbBg) Color(0x33FFFFFF) else BorderLight),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))) {
+                        if (hasThumbBg && thumbBitmap != null) {
+                            Image(
+                                bitmap = thumbBitmap,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.matchParentSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color(0xE00F172A),
+                                                Color(0xCC0F172A),
+                                                Color(0xA60F172A)
+                                            )
+                                        )
+                                    )
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                     Row(
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -643,8 +722,8 @@ private fun QueueTab(
                             ) {
                                 TagChip(
                                     text = if (task.kind == TaskKind.TORRENT) "ТОРРЕНТ" else "ВИДЕО",
-                                    bg = BgSurface,
-                                    fg = Slate700
+                                    bg = if (hasThumbBg) Color(0x33FFFFFF) else BgSurface,
+                                    fg = if (hasThumbBg) Color.White else Slate700
                                 )
                                 TagChip(
                                     text = task.status.label,
@@ -652,32 +731,45 @@ private fun QueueTab(
                                     fg = badgeFg
                                 )
                                 if (task.container.isNotBlank() && task.kind == TaskKind.VIDEO) {
-                                    TagChip(text = task.container.uppercase())
+                                    TagChip(
+                                        text = task.container.uppercase(),
+                                        bg = if (hasThumbBg) Color(0x33FFFFFF) else BgSurface,
+                                        fg = if (hasThumbBg) Color.White else Slate700
+                                    )
                                 }
                             }
                             Text(
                                 task.title,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Slate900,
+                                color = titleFg,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (task.channel.isNotBlank() && !isDone) {
+                                Text(
+                                    task.channel,
+                                    fontSize = 11.sp,
+                                    color = metaFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         IconButton(
                             onClick = { onRemoveTask(task.id) },
                             modifier = Modifier.size(32.dp)
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = Slate400, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = delTint, modifier = Modifier.size(18.dp))
                         }
                     }
 
                     if (!isDone) {
                         LinearProgressIndicator(
                             progress = { (task.progress / 100f).coerceIn(0f, 1f) },
-                            color = if (isErr) Red700 else Blue600,
-                            trackColor = BgSurface,
-                            modifier = Modifier.fillMaxWidth()
+                            color = progressColor,
+                            trackColor = progressTrack,
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp))
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -690,12 +782,13 @@ private fun QueueTab(
                                     if (task.kind == TaskKind.TORRENT && task.peers > 0) append(" · пиров: ${task.peers}")
                                 },
                                 fontSize = 11.sp,
-                                color = Slate500
+                                fontWeight = if (hasThumbBg) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (hasThumbBg) Color.White else Slate500
                             )
                             Text(
                                 task.stageText,
                                 fontSize = 11.sp,
-                                color = if (isErr) Red700 else Slate500,
+                                color = if (isErr) (if (hasThumbBg) Color(0xFFFCA5A5) else Red700) else metaFg,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -704,7 +797,7 @@ private fun QueueTab(
                             Text(
                                 "Сервер: ${mihomoState.activeNode.take(32)}",
                                 fontSize = 10.sp,
-                                color = Green700,
+                                color = if (hasThumbBg) Color(0xFF86EFAC) else Green700,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -842,6 +935,8 @@ private fun QueueTab(
                                 }
                             }
                         }
+                        }
+                        }
                     }
                 }
             }
@@ -964,6 +1059,7 @@ private fun ProfilesTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsTab(
     modifier: Modifier,
@@ -995,32 +1091,156 @@ private fun SettingsTab(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Save Folder
+        // 1. Save Folder & Naming Rules
         item {
             SectionCard {
-                Text("Папка сохранения", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)
+                Text("Поведение при добавлении ссылки", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)
+                val linkModes = listOf(
+                    "auto" to "Сразу качать по активному профилю",
+                    "prompt" to "Меню выбора потока и профиля"
+                )
+                linkModes.forEach { (value, title) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onUpdate(settings.copy(linkActionMode = value)) }
+                    ) {
+                        RadioButton(
+                            selected = settings.linkActionMode == value,
+                            onClick = { onUpdate(settings.copy(linkActionMode = value)) }
+                        )
+                        Text(title, fontSize = 12.sp, color = Slate900, modifier = Modifier.weight(1f))
+                    }
+                }
+                Text(
+                    if (settings.linkActionMode == "auto") {
+                        "Без окна подтверждения: ссылка сразу ставится в очередь с параметрами активного профиля."
+                    } else {
+                        "Показывает все потоки видео (с вопросом о конвертации) и кнопки запуска по любому профилю."
+                    },
+                    fontSize = 11.sp,
+                    color = Slate500
+                )
+            }
+        }
+
+        item {
+            SectionCard {
+                Text("Папка и именование файлов", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)
                 Surface(color = BgSurface, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        MediaStorePublisher.getDisplayPath(settings.outDirName),
-                        fontSize = 12.sp,
+                        TitleCleaner.previewExample(
+                            settings.outDirName,
+                            settings.subfolderTemplate,
+                            settings.filenameTemplate,
+                            settings.cleanTitle
+                        ),
+                        fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         color = Slate700,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                     )
                 }
                 Text(
-                    "Файлы публикуются через MediaStore и сразу видны в «Файлах» и «Галерее».",
+                    "Действует для YouTube, Rutube и других видеосайтов. Файлы публикуются через MediaStore.",
                     fontSize = 11.sp,
                     color = Slate500
                 )
                 OutlinedTextField(
                     value = settings.outDirName,
                     onValueChange = { onUpdate(settings.copy(outDirName = it.replace("/", "").replace("\\", ""))) },
-                    label = { Text("Подпапка внутри Downloads") },
+                    label = { Text("Корневая папка внутри Downloads") },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = settings.subfolderTemplate,
+                    onValueChange = { onUpdate(settings.copy(subfolderTemplate = it)) },
+                    label = { Text("Шаблон подпапки (пусто = без подпапки)") },
+                    placeholder = { Text("{channel}") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val subPresets = listOf(
+                        "" to "Без подпапки",
+                        "{channel}" to "Канал",
+                        "{uploader}" to "Автор",
+                        "{channel}/{year}" to "Канал/Год",
+                        "{playlist}" to "Плейлист",
+                        "{date}" to "Дата"
+                    )
+                    subPresets.forEach { (tpl, label) ->
+                        val active = settings.subfolderTemplate == tpl
+                        Surface(
+                            color = if (active) Blue600 else BgSurface,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clickable { onUpdate(settings.copy(subfolderTemplate = tpl)) }
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (active) Color.White else Slate700,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = settings.filenameTemplate,
+                    onValueChange = { onUpdate(settings.copy(filenameTemplate = it)) },
+                    label = { Text("Шаблон имени файла") },
+                    placeholder = { Text("{date} - {title}") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val tokens = listOf(
+                        "{date}" to "+Дата",
+                        "{title}" to "+Название",
+                        "{channel}" to "+Канал",
+                        "{uploader}" to "+Автор",
+                        "{year}" to "+Год",
+                        "{res}" to "+Качество",
+                        "{id}" to "+ID"
+                    )
+                    tokens.forEach { (tok, label) ->
+                        Surface(
+                            color = Blue50,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clickable {
+                                val next = if (settings.filenameTemplate.isBlank()) tok else "${settings.filenameTemplate} - $tok"
+                                onUpdate(settings.copy(filenameTemplate = next))
+                            }
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Blue600,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Очищать название от хэштегов и мусора", fontSize = 12.sp, color = Slate900, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = settings.cleanTitle,
+                        onCheckedChange = { onUpdate(settings.copy(cleanTitle = it)) }
+                    )
+                }
                 OutlinedButton(
                     onClick = onOpenDownloadsFolder,
                     shape = RoundedCornerShape(10.dp),

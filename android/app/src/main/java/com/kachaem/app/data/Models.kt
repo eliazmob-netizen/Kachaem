@@ -1,10 +1,10 @@
 package com.kachaem.app.data
 
 object AppVersions {
-    const val PLATFORM_VERSION = "2026.9"
-    const val ANDROID_VERSION = "1.8"
-    const val WINDOWS_VERSION = "2.10"
-    const val CLI_VERSION = "v3.36"
+    const val PLATFORM_VERSION = "2026.10"
+    const val ANDROID_VERSION = "1.9"
+    const val WINDOWS_VERSION = "2.11"
+    const val CLI_VERSION = "v3.37"
 }
 
 enum class AudioCodec(val id: String, val label: String) {
@@ -150,6 +150,10 @@ val BUILT_IN_PROFILES = listOf(
 
 data class AppSettings(
     val activeProfile: String = "yt_phone",
+    val linkActionMode: String = "auto", // "auto" = сразу качать по активному профилю, "prompt" = меню выбора перед загрузкой
+    val subfolderTemplate: String = "{channel}",
+    val filenameTemplate: String = "{date} - {title}",
+    val cleanTitle: Boolean = true,
     val fragments: Int = 4,
     val maxParallel: Int = 2,
     val outDirName: String = "Kachaem",
@@ -195,6 +199,12 @@ data class DownloadTask(
     val kind: TaskKind,
     val source: String,
     val title: String,
+    val thumbnailUrl: String = "",
+    val channel: String = "",
+    val uploader: String = "",
+    val uploadDate: String = "",
+    val videoId: String = "",
+    val playlistTitle: String = "",
     val profileId: String,
     val container: String = "mp4",
     val videoMode: String = VideoMode.COPY_ALL.id,

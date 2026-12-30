@@ -19,7 +19,13 @@ data class ProbeResult(
     val title: String,
     val streams: List<StreamOption>,
     val errorMessage: String? = null,
-    val usedClient: String = ""
+    val usedClient: String = "",
+    val thumbnailUrl: String = "",
+    val channel: String = "",
+    val uploader: String = "",
+    val uploadDate: String = "",
+    val playlistTitle: String = "",
+    val videoId: String = ""
 )
 
 object VideoDownloader {
@@ -299,8 +305,31 @@ object VideoDownloader {
                     onClientLearned?.invoke(client)
                 }
 
-                val title = json.optString("title", url).ifBlank { url }
-                val formats = json.optJSONArray("formats") ?: return@withContext ProbeResult(title, emptyList(), usedClient = client)
+                val rawTitle = json.optString("title", url).ifBlank { url }
+                val title = if (settings.cleanTitle) TitleCleaner.cleanTitle(rawTitle, forFileName = false) else rawTitle
+                val channel = json.optString("channel", "").ifBlank { json.optString("uploader", "") }
+                val uploader = json.optString("uploader", "").ifBlank { channel }
+                val uploadDate = json.optString("upload_date", "").ifBlank { json.optString("release_date", "") }
+                val playlistTitle = json.optString("playlist_title", "")
+                val videoId = json.optString("id", "")
+                var thumb = json.optString("thumbnail", "")
+                if (thumb.isBlank()) {
+                    val thumbs = json.optJSONArray("thumbnails")
+                    if (thumbs != null && thumbs.length() > 0) {
+                        thumb = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url", "").orEmpty()
+                    }
+                }
+                val formats = json.optJSONArray("formats") ?: return@withContext ProbeResult(
+                    title = title,
+                    streams = emptyList(),
+                    usedClient = client,
+                    thumbnailUrl = thumb,
+                    channel = channel,
+                    uploader = uploader,
+                    uploadDate = uploadDate,
+                    playlistTitle = playlistTitle,
+                    videoId = videoId
+                )
                 val out = mutableListOf<StreamOption>()
                 for (i in formats.length() - 1 downTo 0) {
                     val f = formats.getJSONObject(i)
@@ -319,7 +348,17 @@ object VideoDownloader {
                     out.add(StreamOption(id, label, res, fps, vc, ac, ext, mb))
                     if (out.size >= 40) break
                 }
-                return@withContext ProbeResult(title, out, usedClient = client)
+                return@withContext ProbeResult(
+                    title = title,
+                    streams = out,
+                    usedClient = client,
+                    thumbnailUrl = thumb,
+                    channel = channel,
+                    uploader = uploader,
+                    uploadDate = uploadDate,
+                    playlistTitle = playlistTitle,
+                    videoId = videoId
+                )
             }
         }
 
@@ -333,12 +372,62 @@ object VideoDownloader {
         profile: ProfileItem,
         settings: AppSettings,
         onProgress: (progress: Int, speedText: String, stage: String) -> Unit,
-        onClientLearned: ((String) -> Unit)? = null
+        onClientLearned: ((String) -> Unit)? = null,
+        onMetadata: ((title: String, thumbnailUrl: String, channel: String, uploader: String, uploadDate: String, videoId: String, playlistTitle: String) -> Unit)? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val stageDir = File(MediaStorePublisher.getStagingDir(context), task.id)
         try {
             if (!ensureInit(context)) {
                 return@withContext Result.failure(IllegalStateException("Движок yt-dlp/ffmpeg не инициализирован"))
+            }
+
+            var metaTitle = task.title
+            var metaThumb = task.thumbnailUrl
+            var metaChannel = task.channel
+            var metaUploader = task.uploader
+            var metaDate = task.uploadDate
+            var metaVideoId = task.videoId
+            var metaPlaylist = task.playlistTitle
+
+            // In auto-start mode (or retry before metadata was fetched), grab preview + channel + date first
+            if (metaThumb.isBlank() || metaChannel.isBlank() || metaDate.isBlank() || metaTitle.startsWith("http", true)) {
+                onProgress(0, "", "Получение информации и превью...")
+                val probe = probeUrl(
+                    context = context,
+                    url = task.source,
+                    settings = settings,
+                    onStatus = { st -> onProgress(0, "", st) },
+                    onClientLearned = onClientLearned
+                )
+                if (probe.errorMessage == null) {
+                    if (probe.title.isNotBlank()) metaTitle = probe.title
+                    if (probe.thumbnailUrl.isNotBlank()) metaThumb = probe.thumbnailUrl
+                    if (probe.channel.isNotBlank()) metaChannel = probe.channel
+                    if (probe.uploader.isNotBlank()) metaUploader = probe.uploader
+                    if (probe.uploadDate.isNotBlank()) metaDate = probe.uploadDate
+                    if (probe.videoId.isNotBlank()) metaVideoId = probe.videoId
+                    if (probe.playlistTitle.isNotBlank()) metaPlaylist = probe.playlistTitle
+                    onMetadata?.invoke(metaTitle, metaThumb, metaChannel, metaUploader, metaDate, metaVideoId, metaPlaylist)
+                }
+            }
+
+            val resolvedRes = if (profile.targetHeight > 0) "${profile.targetHeight}p" else ""
+            val resolvedOut = TitleCleaner.resolveOutputPath(
+                subfolderTemplate = settings.subfolderTemplate,
+                filenameTemplate = settings.filenameTemplate,
+                cleanTitleFlag = settings.cleanTitle,
+                rawTitle = metaTitle.ifBlank { task.source },
+                channel = metaChannel,
+                uploader = metaUploader,
+                uploadDate = metaDate,
+                playlist = metaPlaylist,
+                videoId = metaVideoId,
+                resolution = resolvedRes
+            )
+            val safeStageName = if (metaTitle.startsWith("http", true) || metaTitle.isBlank()) {
+                "%(title).120s"
+            } else {
+                resolvedOut.baseName.replace("%", "")
             }
 
             val isYt = isYouTubeUrl(task.source)
@@ -360,7 +449,7 @@ object VideoDownloader {
                     val req = YoutubeDLRequest(task.source).apply {
                         addOption("--no-playlist")
                         addOption("-N", settings.fragments.toString())
-                        addOption("-o", "${stageDir.absolutePath}/%(title).120s.%(ext)s")
+                        addOption("-o", "${stageDir.absolutePath}/$safeStageName.%(ext)s")
                         applyNetworkAndClientFlags(this, settings, task.source, client, fastFailover = false)
 
                         if (profile.audioOnly) {
@@ -481,9 +570,10 @@ object VideoDownloader {
                             throw IllegalStateException("Файл не был создан в папке загрузки.")
                         }
 
+                        val targetSubdir = TitleCleaner.combineDownloadSubdir(settings.outDirName, resolvedOut.subfolder)
                         var primarySavedPath = ""
                         for (file in produced) {
-                            val pubPath = MediaStorePublisher.publishToDownloads(context, file, settings.outDirName)
+                            val pubPath = MediaStorePublisher.publishToDownloads(context, file, targetSubdir)
                             if (primarySavedPath.isEmpty()) primarySavedPath = pubPath
                         }
                         runCatching { stageDir.deleteRecursively() }

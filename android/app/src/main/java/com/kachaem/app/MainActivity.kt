@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -35,6 +36,7 @@ import com.kachaem.app.data.ProfileItem
 import com.kachaem.app.data.SettingsRepository
 import com.kachaem.app.data.TaskKind
 import com.kachaem.app.data.TaskStatus
+import com.kachaem.app.data.VideoMode
 import com.kachaem.app.service.DownloadForegroundService
 import com.kachaem.app.service.QueueStore
 import com.kachaem.app.service.UpdateDownloadService
@@ -399,6 +401,12 @@ class MainActivity : ComponentActivity() {
                                 kind = payload.kind,
                                 source = payload.source,
                                 title = payload.title,
+                                thumbnailUrl = payload.thumbnailUrl,
+                                channel = payload.channel,
+                                uploader = payload.uploader,
+                                uploadDate = payload.uploadDate,
+                                videoId = payload.videoId,
+                                playlistTitle = payload.playlistTitle,
                                 profileId = profId,
                                 container = container,
                                 videoMode = videoMode,
@@ -497,6 +505,26 @@ class MainActivity : ComponentActivity() {
 
     private fun inspectIncoming(source: String, settings: AppSettings, switchServerFirst: Boolean = false) {
         val isTorrent = source.startsWith("magnet:", ignoreCase = true) || source.endsWith(".torrent", true)
+        if (!isTorrent && !switchServerFirst && settings.linkActionMode == "auto") {
+            val activeProf = repo.getActiveProfile(settings)
+            val task = DownloadTask(
+                id = UUID.randomUUID().toString(),
+                kind = TaskKind.VIDEO,
+                source = source,
+                title = source,
+                profileId = activeProf.id,
+                container = activeProf.container,
+                videoMode = if (activeProf.convertPolicy == "always") VideoMode.REENCODE_VIDEO.id else VideoMode.COPY_ALL.id,
+                audioCodec = activeProf.audioCodec,
+                audioBitrate = activeProf.audioBitrate,
+                status = TaskStatus.PENDING,
+                stageText = "В очереди (${activeProf.name.take(20)})"
+            )
+            QueueStore.addTask(task)
+            DownloadForegroundService.triggerQueue(this)
+            Toast.makeText(this, "Старт: ${activeProf.name}", Toast.LENGTH_SHORT).show()
+            return
+        }
         pendingShare.value = IncomingPayload(
             source = source,
             kind = if (isTorrent) TaskKind.TORRENT else TaskKind.VIDEO,
@@ -582,6 +610,12 @@ class MainActivity : ComponentActivity() {
                         kind = TaskKind.VIDEO,
                         loading = false,
                         title = probe.title,
+                        thumbnailUrl = probe.thumbnailUrl,
+                        channel = probe.channel,
+                        uploader = probe.uploader,
+                        uploadDate = probe.uploadDate,
+                        playlistTitle = probe.playlistTitle,
+                        videoId = probe.videoId,
                         streams = probe.streams,
                         errorMessage = probe.errorMessage
                     )

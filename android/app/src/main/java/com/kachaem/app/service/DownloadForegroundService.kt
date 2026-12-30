@@ -249,6 +249,19 @@ class DownloadForegroundService : Service() {
                         if (latest.preferredClient != learned) {
                             repo.saveSettings(latest.copy(preferredClient = learned))
                         }
+                    },
+                    onMetadata = { mTitle, mThumb, mChannel, mUploader, mDate, mVidId, mPl ->
+                        QueueStore.updateTask(task.id) {
+                            it.copy(
+                                title = mTitle.ifBlank { it.title },
+                                thumbnailUrl = mThumb.ifBlank { it.thumbnailUrl },
+                                channel = mChannel.ifBlank { it.channel },
+                                uploader = mUploader.ifBlank { it.uploader },
+                                uploadDate = mDate.ifBlank { it.uploadDate },
+                                videoId = mVidId.ifBlank { it.videoId },
+                                playlistTitle = mPl.ifBlank { it.playlistTitle }
+                            )
+                        }
                     }
                 )
             }

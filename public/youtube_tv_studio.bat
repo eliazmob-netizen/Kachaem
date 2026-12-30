@@ -1,5 +1,5 @@
 @echo off
-title Kachaem 2.10
+title Kachaem 2.11
 set "SELF=%~f0"
 set "ERR_LOG=%~dp0youtube_tv_studio_error.log"
 set "TMP_PS1=%TEMP%\yt_tv_studio_%RANDOM%%RANDOM%.ps1"
@@ -41,10 +41,10 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
-$script:platformVersion = "2026.9"
-$script:appVersion = "2.10"
-$script:engineVersion = "v3.36"
-$script:androidVersion = "1.6"
+$script:platformVersion = "2026.10"
+$script:appVersion = "2.11"
+$script:engineVersion = "v3.37"
+$script:androidVersion = "1.9"
 $script:mihomoAutoStarted = $false
 $script:appIconPath = ""
 $script:hwInfo = $null
@@ -85,6 +85,12 @@ $script:sync = [hashtable]::Synchronized(@{
     ProbeMeta = ""
     ProbeUrl = ""
     ProbeDuration = 0.0
+    ProbeChannel = ""
+    ProbeUploader = ""
+    ProbeUploadDate = ""
+    ProbeVideoId = ""
+    ProbeThumbUrl = ""
+    ProbeThumbPath = ""
     ProbeForStagedId = ""
     ProbeOpenStreams = $false
     ProbeEntries = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
@@ -330,6 +336,10 @@ function Get-DefaultSettings {
         EmbedMetadata     = $true
         CustomArgs        = ""
         AutoUpdateTools   = $true
+        LinkActionMode    = "auto"
+        SubfolderTemplate = "{channel}"
+        FilenameTemplate  = "{date} - {title}"
+        CleanTitle        = $true
     }
 }
 
@@ -1171,6 +1181,169 @@ function Start-ComponentInstall([string[]]$targets, [bool]$ytNightly = $false) {
     [void]$ps.BeginInvoke()
 }
 
+# ================= TITLE CLEANER, NAMING TEMPLATES & THUMBNAILS =================
+$script:thumbCacheDir = Join-Path $env:TEMP "kachaem_thumbs"
+if (-not (Test-Path -LiteralPath $script:thumbCacheDir)) {
+    New-Item -ItemType Directory -Path $script:thumbCacheDir -Force | Out-Null
+}
+
+function Format-UploadDateStr([string]$raw) {
+    if (-not $raw) { return "" }
+    $d = $raw.Trim()
+    if ($d -match '^(\d{4})(\d{2})(\d{2})$') { return "$($Matches[1]).$($Matches[2]).$($Matches[3])" }
+    if ($d -match '^(\d{4})-(\d{2})-(\d{2})') { return "$($Matches[1]).$($Matches[2]).$($Matches[3])" }
+    return ""
+}
+
+function Clean-VideoTitle([string]$raw, [bool]$forFileName = $true) {
+    if (-not $raw) { if ($forFileName) { return "video" } else { return "" } }
+    $s = $raw
+    $s = [regex]::Replace($s, 'https?://\S+|www\.\S+', ' ')
+    $s = [regex]::Replace($s, '[\u200B-\u200D\uFEFF]', '')
+    $s = [regex]::Replace($s, '(?<!\w)#[\p{L}\p{N}_-]+', ' ')
+    $s = [regex]::Replace($s, '[^\p{L}\p{N}\s.,!?:;\-\u2013\u2014()"''\u00AB\u00BB]', ' ')
+    if ($forFileName) {
+        $s = $s.Replace(':', ' -')
+        $s = [regex]::Replace($s, '[\\/*?"<>|]', ' ')
+    }
+    $s = [regex]::Replace($s, '\s+', ' ').Trim()
+    $s = [regex]::Replace($s, '\s+([.,!?;:])', '$1')
+    $s = [regex]::Replace($s, '([.,!?;:])\1{2,}', '$1')
+    if ($forFileName) {
+        $s = $s.Trim(' ', '.', '-', '_', ',', ';', ':')
+        if ($s.Length -gt 140) { $s = $s.Substring(0, 140).Trim(' ', '.', '-', '_') }
+        if (-not $s) { $s = "video" }
+    }
+    return $s
+}
+
+function Sanitize-FolderSegment([string]$raw) {
+    if (-not $raw) { return "" }
+    $s = Clean-VideoTitle $raw $true
+    $s = [regex]::Replace($s, '[\\/:*?"<>|]', ' ')
+    $s = [regex]::Replace($s, '\s+', ' ').Trim(' ', '.', '-')
+    if ($s.Length -gt 80) { $s = $s.Substring(0, 80).Trim(' ', '.', '-') }
+    if ($s -eq "video") { return "" }
+    return $s
+}
+
+function Expand-NamingTemplate([string]$tpl, [hashtable]$tokens) {
+    $res = $tpl
+    foreach ($k in $tokens.Keys) {
+        $res = $res.Replace("{$k}", [string]$tokens[$k])
+    }
+    $res = [regex]::Replace($res, '^\s*[-_.\u2013\u2014]+\s*|\s*[-_.\u2013\u2014]+\s*$', '')
+    $res = [regex]::Replace($res, '\s+-\s+-\s+', ' - ')
+    $res = [regex]::Replace($res, '\s+', ' ').Trim()
+    return $res
+}
+
+function Resolve-NamingOutputPath([string]$baseOutDir, $cfg, [hashtable]$meta) {
+    $cleanOn = ($cfg.CleanTitle -ne $false)
+    $rawTitle = [string]$meta.Title
+    $titleForName = if ($cleanOn) { Clean-VideoTitle $rawTitle $true } else { [regex]::Replace($rawTitle, '[\\/:*?"<>|]', '_').Trim() }
+    if (-not $titleForName) { $titleForName = "video" }
+    $dateStr = Format-UploadDateStr ([string]$meta.UploadDate)
+    $yearStr = if ($dateStr.Length -ge 4) { $dateStr.Substring(0, 4) } else { "" }
+    $ch = if ($meta.Channel) { [string]$meta.Channel } else { [string]$meta.Uploader }
+    $up = if ($meta.Uploader) { [string]$meta.Uploader } else { $ch }
+    $tokens = @{
+        channel  = Sanitize-FolderSegment $ch
+        uploader = Sanitize-FolderSegment $up
+        date     = $dateStr
+        year     = $yearStr
+        title    = $titleForName
+        playlist = Sanitize-FolderSegment ([string]$meta.Playlist)
+        index    = [string]$meta.Index
+        id       = [string]$meta.Id
+        res      = [string]$meta.Res
+    }
+    $subTpl = if ($null -ne $cfg.SubfolderTemplate) { [string]$cfg.SubfolderTemplate } else { "{channel}" }
+    $subTpl = $subTpl.Trim()
+    $finalDir = $baseOutDir
+    if ($subTpl) {
+        $segs = $subTpl -split '[\\/]+'
+        foreach ($seg in $segs) {
+            $expanded = Expand-NamingTemplate $seg $tokens
+            $cleanSeg = Sanitize-FolderSegment $expanded
+            if ($cleanSeg) {
+                $finalDir = Join-Path $finalDir $cleanSeg
+            }
+        }
+    }
+    $fileTpl = if ($cfg.FilenameTemplate) { [string]$cfg.FilenameTemplate } else { "{date} - {title}" }
+    $fileBase = Expand-NamingTemplate $fileTpl $tokens
+    $fileBase = [regex]::Replace($fileBase, '[\\/:*?"<>|]', ' ')
+    $fileBase = [regex]::Replace($fileBase, '\s+', ' ').Trim(' ', '.', '-')
+    if (-not $fileBase) { $fileBase = $titleForName }
+    if ($fileBase.Length -gt 150) { $fileBase = $fileBase.Substring(0, 150).Trim(' ', '.', '-') }
+    return @{ OutDir = $finalDir; BaseName = $fileBase }
+}
+
+function Get-NamingPreview($cfg) {
+    $sample = @{
+        Title = "Обзор нового ТВ #shorts #4k 🔥 https://example.com: тест (2026)!"
+        Channel = "Техно Обзоры"
+        Uploader = "Алексей"
+        UploadDate = "20261230"
+        Playlist = "Обзоры"
+        Index = "01"
+        Id = "dQw4w9WgXcQ"
+        Res = "1080p"
+    }
+    $r = Resolve-NamingOutputPath "C:\Downloads" $cfg $sample
+    $rel = $r.OutDir.Replace("C:\Downloads", "").TrimStart('\', '/')
+    $prefix = if ($rel) { "$rel\" } else { "" }
+    return "$prefix$($r.BaseName).mp4"
+}
+
+function Download-ThumbnailFile([string]$url, [string]$proxyUrl) {
+    if (-not $url -or ($url -notmatch '^https?://')) { return "" }
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($url)
+        $hash = ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").Substring(0, 24).ToLower()
+        $dest = Join-Path $script:thumbCacheDir "$hash.jpg"
+        if ((Test-Path -LiteralPath $dest) -and (Get-Item -LiteralPath $dest).Length -gt 512) {
+            return $dest
+        }
+        $tryUrls = @($proxyUrl, "")
+        foreach ($px in $tryUrls) {
+            try {
+                $req = [System.Net.HttpWebRequest]::Create($url)
+                $req.Timeout = 10000
+                $req.UserAgent = "Mozilla/5.0"
+                if ($px) { $req.Proxy = New-Object System.Net.WebProxy($px) }
+                else { $req.Proxy = $null }
+                $resp = $req.GetResponse()
+                try {
+                    $st = $resp.GetResponseStream()
+                    $fs = [System.IO.File]::Create($dest)
+                    try { $st.CopyTo($fs) } finally { $fs.Dispose() }
+                } finally { $resp.Dispose() }
+                if ((Test-Path -LiteralPath $dest) -and (Get-Item -LiteralPath $dest).Length -gt 512) {
+                    return $dest
+                }
+            } catch {}
+        }
+    } catch {}
+    return ""
+}
+
+function Get-ThumbBitmap([string]$path) {
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        $bi = New-Object System.Windows.Media.Imaging.BitmapImage
+        $bi.BeginInit()
+        $bi.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+        $bi.CreateOptions = [System.Windows.Media.Imaging.BitmapCreateOptions]::IgnoreImageCache
+        $bi.UriSource = New-Object System.Uri($path, [System.UriKind]::Absolute)
+        $bi.EndInit()
+        $bi.Freeze()
+        return $bi
+    } catch { return $null }
+}
+
 # ================= 3-MODE DOWNLOAD & ENCODING WORKER =================
 function Start-DownloadJob($item, $cfg, $prof) {
     $ytDlp = Find-LocalTool "yt-dlp.exe"
@@ -1249,22 +1422,38 @@ function Start-DownloadJob($item, $cfg, $prof) {
     if ($item.EmbedMetadata -or $prof.AudioOnly) { $argsList.Add("--embed-metadata") }
     $extra = ("$($cfg.CustomArgs) $($prof.CustomArgs) $($item.CustomArgs)").Trim()
     foreach ($tok in (Split-CustomArgs $extra)) { $argsList.Add($tok) }
-    $outTpl = Join-Path $outDir "%(title).150s.%(ext)s"
-    $argsList.Add("-o"); $argsList.Add($outTpl)
-    $argsList.Add("--"); $argsList.Add([string]$item.Url)
 
-    $argStr = ($argsList | ForEach-Object { Build-QuoteArg $_ }) -join " "
-    $item.Status = "running"; $item.Stage = "Запуск..."; $item.Progress = 0
+    $baseArgsArr = $argsList.ToArray()
+    $metaProbeArgs = New-Object System.Collections.Generic.List[string]
+    $metaProbeArgs.Add("--no-playlist"); $metaProbeArgs.Add("--dump-single-json"); $metaProbeArgs.Add("--skip-download")
+    $metaProbeArgs.Add("--socket-timeout"); $metaProbeArgs.Add("15"); $metaProbeArgs.Add("--retries"); $metaProbeArgs.Add("1")
+    if ($activeProxy) { $metaProbeArgs.Add("--proxy"); $metaProbeArgs.Add($activeProxy) }
+    if ($cfg.ProxyMode -ne "mihomo_sub") {
+        if ($cfg.CookieMode -eq "file" -and $cfg.CookieFile -and (Test-Path -LiteralPath $cfg.CookieFile)) {
+            $metaProbeArgs.Add("--cookies"); $metaProbeArgs.Add([string]$cfg.CookieFile)
+        } elseif ($cfg.CookieMode -eq "browser" -and $cfg.CookieBrowser) {
+            $metaProbeArgs.Add("--cookies-from-browser"); $metaProbeArgs.Add([string]$cfg.CookieBrowser)
+        }
+    }
+    $metaProbeArgs.Add("--"); $metaProbeArgs.Add([string]$item.Url)
+    $metaProbeStr = ($metaProbeArgs | ForEach-Object { Build-QuoteArg $_ }) -join " "
+
+    $item.Status = "running"; $item.Stage = "Метаданные..."; $item.Progress = 0
     $script:sync.QueueChanged = $true
 
     $convertPolicy = [string]$prof.ConvertPolicy
     $isAudioOnly = [bool]$prof.AudioOnly
     $maxBitrateKbps = [int]$prof.MaxBitrateKbps
+    $cleanTitleOn = ($cfg.CleanTitle -ne $false)
+    $subTplCfg = if ($null -ne $cfg.SubfolderTemplate) { [string]$cfg.SubfolderTemplate } else { "{channel}" }
+    $fileTplCfg = if ($cfg.FilenameTemplate) { [string]$cfg.FilenameTemplate } else { "{date} - {title}" }
+    $thumbDirCfg = $script:thumbCacheDir
+    $resHint = if ($targetH -gt 0) { "${targetH}p" } else { "" }
 
     $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
     $ps = [powershell]::Create(); $ps.Runspace = $rs
     [void]$ps.AddScript({
-        param($ytExe, $ffExe, $fpExe, $argString, $item, $procMap, $syncObj, $cont, $targetAudioCodec, $targetAudioBitrate, $videoMode, $convertPolicy, $isAudioOnly, $targetH, $useTs, $maxBitrateKbps)
+        param($ytExe, $ffExe, $fpExe, $baseArgs, $metaProbeStr, $baseOutDir, $item, $procMap, $syncObj, $cont, $targetAudioCodec, $targetAudioBitrate, $videoMode, $convertPolicy, $isAudioOnly, $targetH, $useTs, $maxBitrateKbps, $cleanTitleOn, $subTplCfg, $fileTplCfg, $activeProxy, $thumbDirCfg, $resHint)
 
         function Get-AudioArgsLocal([string]$tc, [int]$tb, [string]$sc, [int]$sb) {
             $t = if ($tc) { $tc.ToLower() } else { "auto" }
@@ -1298,7 +1487,147 @@ function Start-DownloadJob($item, $cfg, $prof) {
             return @{ Code = $p.ExitCode; Err = $err }
         }
 
+        function Clean-LocalTitle([string]$raw, [bool]$forFile) {
+            if (-not $raw) { if ($forFile) { return "video" } else { return "" } }
+            $s = [regex]::Replace($raw, 'https?://\S+|www\.\S+', ' ')
+            $s = [regex]::Replace($s, '[\u200B-\u200D\uFEFF]', '')
+            $s = [regex]::Replace($s, '(?<!\w)#[\p{L}\p{N}_-]+', ' ')
+            $s = [regex]::Replace($s, '[^\p{L}\p{N}\s.,!?:;\-\u2013\u2014()"''\u00AB\u00BB]', ' ')
+            if ($forFile) { $s = $s.Replace(':', ' -'); $s = [regex]::Replace($s, '[\\/*?"<>|]', ' ') }
+            $s = [regex]::Replace($s, '\s+', ' ').Trim()
+            $s = [regex]::Replace($s, '\s+([.,!?;:])', '$1')
+            if ($forFile) {
+                $s = $s.Trim(' ', '.', '-', '_', ',', ';', ':')
+                if ($s.Length -gt 140) { $s = $s.Substring(0, 140).Trim(' ', '.', '-', '_') }
+                if (-not $s) { $s = "video" }
+            }
+            return $s
+        }
+        function Sanitize-LocalSeg([string]$raw) {
+            if (-not $raw) { return "" }
+            $s = Clean-LocalTitle $raw $true
+            $s = [regex]::Replace($s, '[\\/:*?"<>|]', ' ')
+            $s = [regex]::Replace($s, '\s+', ' ').Trim(' ', '.', '-')
+            if ($s.Length -gt 80) { $s = $s.Substring(0, 80).Trim(' ', '.', '-') }
+            if ($s -eq "video") { return "" }
+            return $s
+        }
+        function Format-LocalDate([string]$raw) {
+            if ($raw -match '^(\d{4})(\d{2})(\d{2})$') { return "$($Matches[1]).$($Matches[2]).$($Matches[3])" }
+            if ($raw -match '^(\d{4})-(\d{2})-(\d{2})') { return "$($Matches[1]).$($Matches[2]).$($Matches[3])" }
+            return ""
+        }
+        function Quote-LocalArg([string]$a) {
+            if ($a -match '[\s"]') { return '"' + ($a -replace '"', '\"') + '"' }
+            return $a
+        }
+        function Fetch-LocalThumb([string]$url, [string]$pxUrl, [string]$cacheDir) {
+            if (-not $url -or $url -notmatch '^https?://') { return "" }
+            try {
+                if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+                $sha = [System.Security.Cryptography.SHA256]::Create()
+                $h = ([System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($url)))).Replace("-", "").Substring(0, 24).ToLower()
+                $dst = Join-Path $cacheDir "$h.jpg"
+                if ((Test-Path -LiteralPath $dst) -and (Get-Item -LiteralPath $dst).Length -gt 512) { return $dst }
+                foreach ($p in @($pxUrl, "")) {
+                    try {
+                        $rq = [System.Net.HttpWebRequest]::Create($url)
+                        $rq.Timeout = 10000; $rq.UserAgent = "Mozilla/5.0"
+                        $rq.Proxy = if ($p) { New-Object System.Net.WebProxy($p) } else { $null }
+                        $rp = $rq.GetResponse()
+                        try {
+                            $st = $rp.GetResponseStream()
+                            $fs = [System.IO.File]::Create($dst)
+                            try { $st.CopyTo($fs) } finally { $fs.Dispose() }
+                        } finally { $rp.Dispose() }
+                        if ((Test-Path -LiteralPath $dst) -and (Get-Item -LiteralPath $dst).Length -gt 512) { return $dst }
+                    } catch {}
+                }
+            } catch {}
+            return ""
+        }
+
         try {
+            # Auto-probe metadata if missing (ensures auto-mode gets thumbnail, clean title, channel & date)
+            if ((-not $item.MetaLoaded) -or (-not $item.ThumbPath)) {
+                try {
+                    $mPsi = New-Object System.Diagnostics.ProcessStartInfo
+                    $mPsi.FileName = $ytExe; $mPsi.Arguments = $metaProbeStr
+                    $mPsi.UseShellExecute = $false; $mPsi.RedirectStandardOutput = $true; $mPsi.RedirectStandardError = $true
+                    $mPsi.CreateNoWindow = $true; $mPsi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+                    $mPr = New-Object System.Diagnostics.Process; $mPr.StartInfo = $mPsi
+                    [void]$mPr.Start()
+                    $mRaw = $mPr.StandardOutput.ReadToEnd()
+                    $mPr.WaitForExit()
+                    if ($mRaw -and $mRaw.Trim().Length -gt 2) {
+                        $mObj = $mRaw | ConvertFrom-Json
+                        if ($mObj.title) { $item.RawTitle = [string]$mObj.title }
+                        if ($mObj.channel) { $item.Channel = [string]$mObj.channel }
+                        if ($mObj.uploader) { $item.Uploader = [string]$mObj.uploader }
+                        if ($mObj.upload_date) { $item.UploadDate = [string]$mObj.upload_date }
+                        if ($mObj.id) { $item.VideoId = [string]$mObj.id }
+                        if ($mObj.thumbnail) { $item.ThumbUrl = [string]$mObj.thumbnail }
+                        $item.MetaLoaded = $true
+                    }
+                } catch {}
+            }
+            if ($item.RawTitle) {
+                $item.Title = if ($cleanTitleOn) { Clean-LocalTitle ([string]$item.RawTitle) $false } else { [string]$item.RawTitle }
+            }
+            if ($item.ThumbUrl -and -not $item.ThumbPath) {
+                $item.ThumbPath = Fetch-LocalThumb ([string]$item.ThumbUrl) $activeProxy $thumbDirCfg
+            }
+            $syncObj.QueueChanged = $true
+
+            # Resolve subfolder & filename templates
+            $finalOutDir = $baseOutDir
+            $dateStr = Format-LocalDate ([string]$item.UploadDate)
+            $yearStr = if ($dateStr.Length -ge 4) { $dateStr.Substring(0, 4) } else { "" }
+            $chVal = if ($item.Channel) { [string]$item.Channel } else { [string]$item.Uploader }
+            $upVal = if ($item.Uploader) { [string]$item.Uploader } else { $chVal }
+            $hasRealTitle = ($item.RawTitle -and ([string]$item.RawTitle -notmatch '^https?://'))
+            $titleForFile = if ($hasRealTitle) {
+                if ($cleanTitleOn) { Clean-LocalTitle ([string]$item.RawTitle) $true } else { [regex]::Replace([string]$item.RawTitle, '[\\/:*?"<>|]', '_').Trim() }
+            } else { "" }
+            $tokMap = @{
+                channel  = Sanitize-LocalSeg $chVal
+                uploader = Sanitize-LocalSeg $upVal
+                date     = $dateStr
+                year     = $yearStr
+                title    = if ($titleForFile) { $titleForFile } else { "%(title).120s" }
+                playlist = Sanitize-LocalSeg ([string]$item.Playlist)
+                index    = ""
+                id       = [string]$item.VideoId
+                res      = $resHint
+            }
+            if ($subTplCfg -and $subTplCfg.Trim()) {
+                foreach ($seg in ($subTplCfg.Trim() -split '[\\/]+')) {
+                    $exp = $seg
+                    foreach ($k in $tokMap.Keys) { if ($k -ne "title") { $exp = $exp.Replace("{$k}", [string]$tokMap[$k]) } }
+                    $cs = Sanitize-LocalSeg $exp
+                    if ($cs) { $finalOutDir = Join-Path $finalOutDir $cs }
+                }
+            }
+            if (-not (Test-Path -LiteralPath $finalOutDir)) { New-Item -ItemType Directory -Path $finalOutDir -Force | Out-Null }
+            $fTpl = if ($fileTplCfg) { $fileTplCfg } else { "{date} - {title}" }
+            $fName = $fTpl
+            foreach ($k in $tokMap.Keys) { $fName = $fName.Replace("{$k}", [string]$tokMap[$k]) }
+            $fName = [regex]::Replace($fName, '^\s*[-_.\u2013\u2014]+\s*|\s*[-_.\u2013\u2014]+\s*$', '')
+            $fName = [regex]::Replace($fName, '\s+-\s+-\s+', ' - ')
+            $fName = [regex]::Replace($fName, '[\\/:*?"<>|]', ' ')
+            $fName = [regex]::Replace($fName, '\s+', ' ').Trim(' ', '.', '-')
+            if (-not $fName) { $fName = if ($titleForFile) { $titleForFile } else { "%(title).120s" } }
+            $outTpl = Join-Path $finalOutDir "$fName.%(ext)s"
+
+            $fullArgs = New-Object System.Collections.Generic.List[string]
+            foreach ($ba in $baseArgs) { $fullArgs.Add([string]$ba) }
+            $fullArgs.Add("-o"); $fullArgs.Add($outTpl)
+            $fullArgs.Add("--"); $fullArgs.Add([string]$item.Url)
+            $argString = ($fullArgs | ForEach-Object { Quote-LocalArg $_ }) -join " "
+
+            $item.Stage = "Запуск..."
+            $syncObj.QueueChanged = $true
+
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $ytExe; $psi.Arguments = $argString
             $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
@@ -1334,7 +1663,10 @@ function Start-DownloadJob($item, $cfg, $prof) {
                 } elseif ($ln -match 'Destination:\s*(.+)$') {
                     $cand = $Matches[1].Trim()
                     if (-not $finalPath) { $finalPath = $cand }
-                    $item.Title = [System.IO.Path]::GetFileNameWithoutExtension($cand)
+                    if (-not $item.RawTitle) {
+                        $bn = [System.IO.Path]::GetFileNameWithoutExtension($cand)
+                        $item.Title = if ($cleanTitleOn) { Clean-LocalTitle $bn $false } else { $bn }
+                    }
                     $syncObj.QueueChanged = $true
                 } else {
                     $lastErr = $ln
@@ -1456,15 +1788,15 @@ function Start-DownloadJob($item, $cfg, $prof) {
             $item.Status = "error"; $item.Stage = "Ошибка"; $item.Speed = $_.Exception.Message
         }
         $syncObj.QueueChanged = $true
-    }).AddArgument($ytDlp).AddArgument($ffmpeg).AddArgument($ffprobe).AddArgument($argStr).AddArgument($item).AddArgument($script:jobProcs).AddArgument($script:sync).AddArgument($cont).AddArgument($targetAudioCodec).AddArgument($targetAudioBitrate).AddArgument($videoMode).AddArgument($convertPolicy).AddArgument($isAudioOnly).AddArgument($targetH).AddArgument($useTs).AddArgument($maxBitrateKbps)
+    }).AddArgument($ytDlp).AddArgument($ffmpeg).AddArgument($ffprobe).AddArgument($baseArgsArr).AddArgument($metaProbeStr).AddArgument($outDir).AddArgument($item).AddArgument($script:jobProcs).AddArgument($script:sync).AddArgument($cont).AddArgument($targetAudioCodec).AddArgument($targetAudioBitrate).AddArgument($videoMode).AddArgument($convertPolicy).AddArgument($isAudioOnly).AddArgument($targetH).AddArgument($useTs).AddArgument($maxBitrateKbps).AddArgument($cleanTitleOn).AddArgument($subTplCfg).AddArgument($fileTplCfg).AddArgument($activeProxy).AddArgument($thumbDirCfg).AddArgument($resHint)
     [void]$ps.BeginInvoke()
 }
 
-# ================= MODERN LIGHT WPF XAML UI (v2.1) =================
+# ================= MODERN LIGHT WPF XAML UI (v2.11) =================
 $xamlString = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Качаем 2.10"
+        Title="Качаем 2.11"
         Width="1220" Height="780" MinWidth="980" MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="#F4F6FA"
@@ -1579,7 +1911,7 @@ $xamlString = @'
       <DockPanel Margin="14,18">
         <StackPanel DockPanel.Dock="Top" Margin="10,0,10,18">
           <TextBlock Text="Качаем" FontSize="18" FontWeight="Bold" Foreground="#0F172A"/>
-          <TextBlock Text="Windows 2.10 · CLI v3.36 · APK 1.8" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
+          <TextBlock Text="Windows 2.11 · CLI v3.37 · APK 1.9" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
         </StackPanel>
 
         <Border DockPanel.Dock="Bottom" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="8,12,8,0">
@@ -1695,18 +2027,51 @@ $xamlString = @'
                   </StackPanel>
                 </Border>
 
-                <!-- Stream Picker Panel (Hotkey L) -->
+                <!-- Stream & Profile Picker Panel (Hotkey L or LinkActionMode=prompt) -->
                 <Border x:Name="StreamsPanel" Visibility="Collapsed" Margin="0,12,0,0" Padding="12" Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="8">
                   <StackPanel>
-                    <DockPanel Margin="0,0,0,8">
-                      <TextBlock x:Name="TxtStreamsTitle" Text="Доступные потоки (нажмите L в любом месте)" FontWeight="SemiBold" Foreground="#1E3A8A" VerticalAlignment="Center"/>
+                    <Border x:Name="ProbeHeaderCard" CornerRadius="8" ClipToBounds="True" Margin="0,0,0,10" Background="#0F172A" MinHeight="68">
+                      <Grid>
+                        <Image x:Name="ImgProbeThumb" Stretch="UniformToFill" Opacity="0.85"/>
+                        <Border>
+                          <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                              <GradientStop Color="#E80F172A" Offset="0"/>
+                              <GradientStop Color="#C80F172A" Offset="0.65"/>
+                              <GradientStop Color="#980F172A" Offset="1"/>
+                            </LinearGradientBrush>
+                          </Border.Background>
+                        </Border>
+                        <DockPanel Margin="12,10">
+                          <Button x:Name="BtnCloseStreams" DockPanel.Dock="Right" Content="Скрыть" Style="{StaticResource SecondaryBtn}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                          <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtStreamsTitle" Text="Доступные потоки (нажмите L в любом месте)" FontWeight="SemiBold" FontSize="13.5" Foreground="#FFFFFF" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="TxtStreamsMeta" Text="" FontSize="11.5" Foreground="#CBD5E1" Margin="0,2,0,0"/>
+                          </StackPanel>
+                        </DockPanel>
+                      </Grid>
+                    </Border>
+
+                    <!-- Quick Profile Launch -->
+                    <Border Background="#FFFFFF" BorderBrush="#DBEAFE" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
+                      <DockPanel>
+                        <Button x:Name="BtnProbeRunProfile" DockPanel.Dock="Right" Content="Запустить по профилю" Style="{StaticResource PrimaryBtn}" Margin="8,0,0,0"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                          <TextBlock Text="Быстрый запуск по профилю:" FontWeight="SemiBold" Foreground="#1E3A8A" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                          <ComboBox x:Name="CmbProbeProfile" MinWidth="240" Padding="8,4" Background="#FFFFFF" BorderBrush="#CBD5E1"/>
+                        </StackPanel>
+                      </DockPanel>
+                    </Border>
+
+                    <!-- Manual Stream Selection -->
+                    <DockPanel Margin="0,0,0,6">
+                      <TextBlock Text="Или выберите конкретный поток вручную:" FontWeight="SemiBold" Foreground="#1E3A8A" VerticalAlignment="Center"/>
                       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                         <Button x:Name="BtnResetStream" Content="Сброс (Авто)" Style="{StaticResource SecondaryBtn}" Margin="0,0,6,0"/>
-                        <Button x:Name="BtnPickStream" Content="Выбрать поток" Style="{StaticResource PrimaryBtn}" Margin="0,0,6,0"/>
-                        <Button x:Name="BtnCloseStreams" Content="Скрыть" Style="{StaticResource SecondaryBtn}"/>
+                        <Button x:Name="BtnPickStream" Content="Скачать этот поток" Style="{StaticResource PrimaryBtn}"/>
                       </StackPanel>
                     </DockPanel>
-                    <ListView x:Name="LvStreams" MaxHeight="200" BorderBrush="#BFDBFE" Background="#FFFFFF">
+                    <ListView x:Name="LvStreams" MaxHeight="190" BorderBrush="#BFDBFE" Background="#FFFFFF" Margin="0,0,0,8">
                       <ListView.View>
                         <GridView>
                           <GridViewColumn Header="itag" Width="70" DisplayMemberBinding="{Binding FormatId}"/>
@@ -1720,6 +2085,49 @@ $xamlString = @'
                         </GridView>
                       </ListView.View>
                     </ListView>
+
+                    <!-- Conversion Question for Manual Stream Mode -->
+                    <Border Background="#FFFFFF" BorderBrush="#DBEAFE" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                      <StackPanel>
+                        <CheckBox x:Name="ChkStreamConvert" Content="Конвертировать видео после скачивания?" FontWeight="SemiBold" Foreground="#0F172A"/>
+                        <Grid x:Name="StreamConvertOpts" Visibility="Collapsed" Margin="0,8,0,0">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="0.8*"/><ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="1.6*"/><ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                          </Grid.ColumnDefinitions>
+                          <StackPanel Grid.Column="0">
+                            <TextBlock Text="Контейнер" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="StreamCont" Padding="6,4" Background="#FFFFFF">
+                              <ComboBoxItem Content="MP4" Tag="mp4" IsSelected="True"/>
+                              <ComboBoxItem Content="MKV" Tag="mkv"/>
+                            </ComboBox>
+                          </StackPanel>
+                          <StackPanel Grid.Column="2">
+                            <TextBlock Text="Видео / режим" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="StreamVideoMode" Padding="6,4" Background="#FFFFFF">
+                              <ComboBoxItem Content="Видео копия + перекод. аудио" Tag="copy_video_reencode_audio" IsSelected="True"/>
+                              <ComboBoxItem Content="Перекодировать видео (H.264 30fps)" Tag="reencode_video"/>
+                            </ComboBox>
+                          </StackPanel>
+                          <StackPanel Grid.Column="4">
+                            <TextBlock Text="Аудиокодек" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="StreamAudioCodec" Padding="6,4" Background="#FFFFFF">
+                              <ComboBoxItem Content="Авто (оригинал)" Tag="auto" IsSelected="True"/>
+                              <ComboBoxItem Content="AAC (AAC-LC)" Tag="aac"/>
+                              <ComboBoxItem Content="AC3" Tag="ac3"/>
+                              <ComboBoxItem Content="MP3" Tag="mp3"/>
+                              <ComboBoxItem Content="Opus" Tag="opus"/>
+                            </ComboBox>
+                          </StackPanel>
+                          <StackPanel Grid.Column="6">
+                            <TextBlock Text="Битрейт аудио" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="StreamAudioBitrate" Padding="6,4" Background="#FFFFFF"/>
+                          </StackPanel>
+                        </Grid>
+                      </StackPanel>
+                    </Border>
                   </StackPanel>
                 </Border>
               </StackPanel>
@@ -1816,17 +2224,83 @@ $xamlString = @'
                     <Button x:Name="BtnClearDone" Content="Очистить" Style="{StaticResource SecondaryBtn}"/>
                   </StackPanel>
                 </DockPanel>
-                <ListView x:Name="LvQueue" MinHeight="190" BorderBrush="#E2E8F0" Background="#FFFFFF">
-                  <ListView.View>
-                    <GridView>
-                      <GridViewColumn Header="Название / Ссылка" Width="260" DisplayMemberBinding="{Binding Title}"/>
-                      <GridViewColumn Header="Профиль" Width="155" DisplayMemberBinding="{Binding ProfileName}"/>
-                      <GridViewColumn Header="Поток / Режим / Аудио" Width="215" DisplayMemberBinding="{Binding ModeText}"/>
-                      <GridViewColumn Header="Статус" Width="115" DisplayMemberBinding="{Binding Stage}"/>
-                      <GridViewColumn Header="%" Width="50" DisplayMemberBinding="{Binding ProgressText}"/>
-                      <GridViewColumn Header="Скорость / Примечание" Width="170" DisplayMemberBinding="{Binding Speed}"/>
-                    </GridView>
-                  </ListView.View>
+                <ListView x:Name="LvQueue" MinHeight="190" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                  <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem">
+                      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                      <Setter Property="Padding" Value="0"/>
+                      <Setter Property="Margin" Value="0,0,0,8"/>
+                      <Setter Property="Background" Value="Transparent"/>
+                      <Setter Property="BorderThickness" Value="0"/>
+                      <Setter Property="Template">
+                        <Setter.Value>
+                          <ControlTemplate TargetType="ListViewItem">
+                            <ContentPresenter/>
+                          </ControlTemplate>
+                        </Setter.Value>
+                      </Setter>
+                    </Style>
+                  </ListView.ItemContainerStyle>
+                  <ListView.ItemTemplate>
+                    <DataTemplate>
+                      <Border x:Name="CardRoot" CornerRadius="10" ClipToBounds="True" BorderBrush="#CBD5E1" BorderThickness="1" Background="#F8FAFC" MinHeight="82">
+                        <Grid>
+                          <Image Source="{Binding ThumbSource}" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                          <Border x:Name="CardScrim" Visibility="Collapsed">
+                            <Border.Background>
+                              <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                <GradientStop Color="#EB0F172A" Offset="0"/>
+                                <GradientStop Color="#D60F172A" Offset="0.58"/>
+                                <GradientStop Color="#B00F172A" Offset="1"/>
+                              </LinearGradientBrush>
+                            </Border.Background>
+                          </Border>
+                          <StackPanel Margin="14,10">
+                            <DockPanel Margin="0,0,0,4">
+                              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                <TextBlock x:Name="TxtStage" Text="{Binding Stage}" FontSize="11.5" FontWeight="SemiBold" Foreground="#2563EB" Margin="0,0,10,0"/>
+                                <TextBlock x:Name="TxtPct" Text="{Binding ProgressText}" FontSize="12" FontWeight="Bold" Foreground="#0F172A" MinWidth="36" TextAlignment="Right"/>
+                              </StackPanel>
+                              <TextBlock x:Name="TxtTitle" Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="#0F172A" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                            <DockPanel Margin="0,0,0,7">
+                              <TextBlock x:Name="TxtSpeed" DockPanel.Dock="Right" Text="{Binding Speed}" FontSize="11.5" Foreground="#475569" Margin="10,0,0,0"/>
+                              <TextBlock x:Name="TxtMeta" Text="{Binding MetaLine}" FontSize="11.5" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                            <ProgressBar x:Name="PbJob" Minimum="0" Maximum="100" Value="{Binding Progress}" Height="6" BorderThickness="0" Background="#E2E8F0" Foreground="#2563EB"/>
+                          </StackPanel>
+                        </Grid>
+                      </Border>
+                      <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding HasThumb}" Value="True">
+                          <Setter TargetName="CardScrim" Property="Visibility" Value="Visible"/>
+                          <Setter TargetName="CardRoot" Property="BorderBrush" Value="#334155"/>
+                          <Setter TargetName="TxtTitle" Property="Foreground" Value="#FFFFFF"/>
+                          <Setter TargetName="TxtMeta" Property="Foreground" Value="#E2E8F0"/>
+                          <Setter TargetName="TxtSpeed" Property="Foreground" Value="#F1F5F9"/>
+                          <Setter TargetName="TxtPct" Property="Foreground" Value="#FFFFFF"/>
+                          <Setter TargetName="TxtStage" Property="Foreground" Value="#7DD3FC"/>
+                          <Setter TargetName="PbJob" Property="Background" Value="#55FFFFFF"/>
+                          <Setter TargetName="PbJob" Property="Foreground" Value="#38BDF8"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Status}" Value="error">
+                          <Setter TargetName="TxtStage" Property="Foreground" Value="#DC2626"/>
+                          <Setter TargetName="PbJob" Property="Foreground" Value="#DC2626"/>
+                        </DataTrigger>
+                        <MultiDataTrigger>
+                          <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding HasThumb}" Value="True"/>
+                            <Condition Binding="{Binding Status}" Value="error"/>
+                          </MultiDataTrigger.Conditions>
+                          <Setter TargetName="TxtStage" Property="Foreground" Value="#FCA5A5"/>
+                          <Setter TargetName="PbJob" Property="Foreground" Value="#EF4444"/>
+                        </MultiDataTrigger>
+                        <DataTrigger Binding="{Binding Status}" Value="done">
+                          <Setter TargetName="PbJob" Property="Foreground" Value="#22C55E"/>
+                        </DataTrigger>
+                      </DataTemplate.Triggers>
+                    </DataTemplate>
+                  </ListView.ItemTemplate>
                 </ListView>
               </StackPanel>
             </Border>
@@ -2034,7 +2508,7 @@ $xamlString = @'
           <StackPanel x:Name="PageSettings" Visibility="Collapsed">
             <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
               <StackPanel>
-                <TextBlock Text="Основные параметры (общие с youtube_tv_downloader.bat v3.36)" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12"/>
+                <TextBlock Text="Основные параметры (общие с youtube_tv_downloader.bat v3.37)" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12"/>
                 <Grid Margin="0,0,0,10">
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="2*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="14"/><ColumnDefinition Width="1.4*"/>
@@ -2090,6 +2564,51 @@ $xamlString = @'
                     <TextBox x:Name="SetCustomArgs" Style="{StaticResource InputBox}" FontFamily="Consolas" FontSize="12"/>
                   </StackPanel>
                 </Grid>
+              </StackPanel>
+            </Border>
+
+            <!-- Link Action & File Naming Card -->
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+              <StackPanel>
+                <TextBlock Text="Поведение при добавлении ссылки и именование файлов" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,10"/>
+                <StackPanel Margin="0,0,0,12">
+                  <TextBlock Text="Что делать при вставке ссылки" Style="{StaticResource FieldLabel}"/>
+                  <ComboBox x:Name="SetLinkActionMode" Padding="8,5" MaxWidth="420" HorizontalAlignment="Left">
+                    <ComboBoxItem Content="Сразу качать по активному профилю (без подтверждения)" Tag="auto"/>
+                    <ComboBoxItem Content="Меню выбора потока и профиля (с вопросом о конвертации)" Tag="prompt"/>
+                  </ComboBox>
+                </StackPanel>
+                <Grid Margin="0,0,0,8">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="1.4*"/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column="0">
+                    <TextBlock Text="Шаблон подпапки (пусто = без подпапки)" Style="{StaticResource FieldLabel}"/>
+                    <TextBox x:Name="SetSubfolderTpl" Style="{StaticResource InputBox}" FontFamily="Consolas" FontSize="12"/>
+                    <WrapPanel Margin="0,6,0,0">
+                      <Button x:Name="BtnSubCh" Content="{channel}" Style="{StaticResource SecondaryBtn}" Padding="8,3" FontSize="11.5" Margin="0,0,6,4"/>
+                      <Button x:Name="BtnSubChPl" Content="{channel}/{playlist}" Style="{StaticResource SecondaryBtn}" Padding="8,3" FontSize="11.5" Margin="0,0,6,4"/>
+                      <Button x:Name="BtnSubNone" Content="Без подпапки" Style="{StaticResource SecondaryBtn}" Padding="8,3" FontSize="11.5" Margin="0,0,6,4"/>
+                    </WrapPanel>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock Text="Шаблон имени файла" Style="{StaticResource FieldLabel}"/>
+                    <TextBox x:Name="SetFilenameTpl" Style="{StaticResource InputBox}" FontFamily="Consolas" FontSize="12"/>
+                    <WrapPanel Margin="0,6,0,0">
+                      <Button x:Name="BtnTokDate" Content="+ {date}" Style="{StaticResource SecondaryBtn}" Padding="7,3" FontSize="11" Margin="0,0,5,4"/>
+                      <Button x:Name="BtnTokTitle" Content="+ {title}" Style="{StaticResource SecondaryBtn}" Padding="7,3" FontSize="11" Margin="0,0,5,4"/>
+                      <Button x:Name="BtnTokChannel" Content="+ {channel}" Style="{StaticResource SecondaryBtn}" Padding="7,3" FontSize="11" Margin="0,0,5,4"/>
+                      <Button x:Name="BtnTokUploader" Content="+ {uploader}" Style="{StaticResource SecondaryBtn}" Padding="7,3" FontSize="11" Margin="0,0,5,4"/>
+                      <Button x:Name="BtnTokYear" Content="+ {year}" Style="{StaticResource SecondaryBtn}" Padding="7,3" FontSize="11" Margin="0,0,5,4"/>
+                      <Button x:Name="BtnTokId" Content="+ {id}" Style="{StaticResource SecondaryBtn}" Padding="7,3" FontSize="11" Margin="0,0,5,4"/>
+                      <Button x:Name="BtnTokRes" Content="+ {res}" Style="{StaticResource SecondaryBtn}" Padding="7,3" FontSize="11" Margin="0,0,5,4"/>
+                    </WrapPanel>
+                  </StackPanel>
+                </Grid>
+                <CheckBox x:Name="SetCleanTitle" Content="Очищать название видео от хештегов (#...), ссылок, эмодзи и мусора (оставлять знаки препинания)" Margin="0,4,0,8" Foreground="#0F172A"/>
+                <Border Background="#F1F5F9" CornerRadius="6" Padding="10,7">
+                  <TextBlock x:Name="TxtNamingPreview" Text="Предпросмотр: ..." FontFamily="Consolas" FontSize="12" Foreground="#334155" TextWrapping="Wrap"/>
+                </Border>
               </StackPanel>
             </Border>
 
@@ -2290,7 +2809,7 @@ $xamlString = @'
             <Border Style="{StaticResource CardBorder}">
               <StackPanel>
                 <TextBlock Text="Ярлык с иконкой и совместимость" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,8"/>
-                <TextBlock Text="Создайте ярлык «Качаем» на рабочем столе — ему автоматически назначается выбранная иконка #5 «Буква К» (tools\kachaem.ico) вместо стандартного значка .bat. Настройки едины с youtube_tv_downloader.bat v3.36 и Android 1.8." Foreground="#64748B" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                <TextBlock Text="Создайте ярлык «Качаем» на рабочем столе — ему автоматически назначается выбранная иконка #5 «Буква К» (tools\kachaem.ico) вместо стандартного значка .bat. Настройки едины с youtube_tv_downloader.bat v3.37 и Android 1.9." Foreground="#64748B" TextWrapping="Wrap" Margin="0,0,0,12"/>
                 <StackPanel Orientation="Horizontal">
                   <Button x:Name="BtnCreateShortcut" Content="Создать ярлык «Качаем»" Style="{StaticResource SecondaryBtn}" Margin="0,0,10,0"/>
                   <Button x:Name="BtnOpenToolsDir" Content="Открыть папку tools" Style="{StaticResource SecondaryBtn}"/>
@@ -2305,7 +2824,7 @@ $xamlString = @'
       <Border Grid.Row="2" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="24,0">
         <DockPanel>
           <TextBlock x:Name="FooterStatus" Text="Готово" Foreground="#475569" FontSize="12" VerticalAlignment="Center"/>
-          <TextBlock x:Name="FooterVersion" DockPanel.Dock="Right" Text="Качаем 2.10 · CLI v3.36 · Android 1.8" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+          <TextBlock x:Name="FooterVersion" DockPanel.Dock="Right" Text="Качаем 2.11 · CLI v3.37 · Android 1.9" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
         </DockPanel>
       </Border>
     </Grid>
@@ -2629,14 +3148,24 @@ Switch-Page "queue"
 Set-AudioBitrateCombo (Get-Ctl "NpAudioBitrate") "auto" 0
 Set-AudioBitrateCombo (Get-Ctl "EpAudioBitrate") "auto" 0
 Set-AudioBitrateCombo (Get-Ctl "EdAudioBitrate") "auto" 0
+(Get-Ctl "StreamAudioCodec").Add_SelectionChanged({
+    $it = (Get-Ctl "StreamAudioCodec").SelectedItem
+    $c = if ($it) { [string]$it.Tag } else { "auto" }
+    Set-AudioBitrateCombo (Get-Ctl "StreamAudioBitrate") $c 0
+})
+Set-AudioBitrateCombo (Get-Ctl "StreamAudioBitrate") "auto" 0
+(Get-Ctl "ChkStreamConvert").Add_Checked({ (Get-Ctl "StreamConvertOpts").Visibility = "Visible" })
+(Get-Ctl "ChkStreamConvert").Add_Unchecked({ (Get-Ctl "StreamConvertOpts").Visibility = "Collapsed" })
 
 function Refresh-ProfilesUI {
     $all = Get-MergedProfiles $script:cfg
     $cmb = Get-Ctl "CmbQueueProfile"
     $edCmb = Get-Ctl "EdProfile"
+    $prCmb = Get-Ctl "CmbProbeProfile"
     $prevId = if ($cmb.SelectedItem) { [string]$cmb.SelectedItem.Tag } else { [string]$script:cfg.ActiveProfile }
     $cmb.Items.Clear()
     $edCmb.Items.Clear()
+    $prCmb.Items.Clear()
     $lv = Get-Ctl "LvProfiles"
     $lv.Items.Clear()
     $activeName = "—"
@@ -2648,6 +3177,10 @@ function Refresh-ProfilesUI {
         $ci2 = New-Object System.Windows.Controls.ComboBoxItem
         $ci2.Content = $p.Name; $ci2.Tag = $p.Id
         [void]$edCmb.Items.Add($ci2)
+        $ci3 = New-Object System.Windows.Controls.ComboBoxItem
+        $ci3.Content = $p.Name; $ci3.Tag = $p.Id
+        [void]$prCmb.Items.Add($ci3)
+        if ($p.Id -eq $script:cfg.ActiveProfile) { $prCmb.SelectedItem = $ci3 }
         $isAct = ($p.Id -eq $script:cfg.ActiveProfile)
         if ($isAct) { $activeName = $p.Name }
         $qTxt = if ($p.AudioOnly) { $af = ([string]$p.AudioFormat).ToUpper(); if ($af) { $af } else { "MP3" } } elseif ($p.TargetHeight -gt 0) { "$($p.TargetHeight)p / $(if($p.MaxFps -gt 0){"$($p.MaxFps)fps"}else{"любой"})" } else { "МАКС" }
@@ -2755,8 +3288,46 @@ function Refresh-SettingsUI {
     Select-ComboByTag (Get-Ctl "SetSponsor") ([string]$script:cfg.SponsorBlockMode)
     Select-ComboByTag (Get-Ctl "SetProxyMode") ([string]$script:cfg.ProxyMode)
     Select-ComboByTag (Get-Ctl "SetCookieMode") ([string]$script:cfg.CookieMode)
+    $lam = if ($script:cfg.LinkActionMode -eq "prompt") { "prompt" } else { "auto" }
+    Select-ComboByTag (Get-Ctl "SetLinkActionMode") $lam
+    (Get-Ctl "SetSubfolderTpl").Text = if ($null -ne $script:cfg.SubfolderTemplate) { [string]$script:cfg.SubfolderTemplate } else { "{channel}" }
+    (Get-Ctl "SetFilenameTpl").Text = if ($script:cfg.FilenameTemplate) { [string]$script:cfg.FilenameTemplate } else { "{date} - {title}" }
+    (Get-Ctl "SetCleanTitle").IsChecked = ($script:cfg.CleanTitle -ne $false)
+    (Get-Ctl "BtnAddQueue").Content = if ($lam -eq "prompt") { "Выбрать поток / профиль" } else { "Скачать сразу" }
+    Update-NamingPreviewUI
     (Get-Ctl "CmbQueueSponsor").SelectedIndex = 0
     Update-CookieLockUI
+}
+
+function Update-NamingPreviewUI {
+    $tmpCfg = [PSCustomObject]@{
+        SubfolderTemplate = (Get-Ctl "SetSubfolderTpl").Text
+        FilenameTemplate  = (Get-Ctl "SetFilenameTpl").Text
+        CleanTitle        = [bool](Get-Ctl "SetCleanTitle").IsChecked
+    }
+    (Get-Ctl "TxtNamingPreview").Text = "Предпросмотр: " + (Get-NamingPreview $tmpCfg)
+}
+(Get-Ctl "SetSubfolderTpl").Add_TextChanged({ Update-NamingPreviewUI })
+(Get-Ctl "SetFilenameTpl").Add_TextChanged({ Update-NamingPreviewUI })
+(Get-Ctl "SetCleanTitle").Add_Checked({ Update-NamingPreviewUI })
+(Get-Ctl "SetCleanTitle").Add_Unchecked({ Update-NamingPreviewUI })
+(Get-Ctl "BtnSubCh").Add_Click({ (Get-Ctl "SetSubfolderTpl").Text = "{channel}" })
+(Get-Ctl "BtnSubChPl").Add_Click({ (Get-Ctl "SetSubfolderTpl").Text = "{channel}/{playlist}" })
+(Get-Ctl "BtnSubNone").Add_Click({ (Get-Ctl "SetSubfolderTpl").Text = "" })
+foreach ($tokBtn in @(
+    @("BtnTokDate", "{date}"), @("BtnTokTitle", "{title}"), @("BtnTokChannel", "{channel}"),
+    @("BtnTokUploader", "{uploader}"), @("BtnTokYear", "{year}"), @("BtnTokId", "{id}"), @("BtnTokRes", "{res}")
+)) {
+    $bName = $tokBtn[0]; $tokVal = $tokBtn[1]
+    (Get-Ctl $bName).Tag = $tokVal
+    (Get-Ctl $bName).Add_Click({
+        $tb = Get-Ctl "SetFilenameTpl"
+        $tok = if ($this -and $this.Tag) { [string]$this.Tag } else { "" }
+        if ($tok) {
+            $sep = if ($tb.Text.Trim()) { " - " } else { "" }
+            $tb.Text = $tb.Text.Trim() + $sep + $tok
+        }
+    })
 }
 
 function Update-CookieLockUI {
@@ -2776,11 +3347,17 @@ function Refresh-QueueUI {
     foreach ($j in $script:jobs) {
         $fmtTxt = if ($j.FormatId) { "itag $($j.FormatId)" } else { "авто" }
         $modeTxt = "$fmtTxt · $(Get-VideoModeLabel $j.VideoMode) · $(Format-AudioSpecLabel $j.AudioCodec $j.AudioBitrate)"
+        if ($j.ThumbPath -and (-not $j.ThumbSource)) {
+            $j.ThumbSource = Get-ThumbBitmap ([string]$j.ThumbPath)
+        }
+        $hasThumb = ($null -ne $j.ThumbSource)
         $row = [PSCustomObject]@{
             Id = $j.Id; Title = $j.Title; ProfileName = $j.ProfileName
-            ModeText = $modeTxt; Stage = $j.Stage
+            ModeText = $modeTxt; MetaLine = "$($j.ProfileName) · $modeTxt"
+            Stage = $j.Stage; Progress = [double]$j.Progress
             ProgressText = if ($j.Status -eq "staged") { "—" } else { "$($j.Progress)%" }
             Speed = $j.Speed; Status = $j.Status
+            ThumbSource = $j.ThumbSource; HasThumb = $hasThumb
         }
         [void]$lv.Items.Add($row)
         if ($j.Id -eq $prevSelId) { $toSelect = $row }
@@ -2877,6 +3454,10 @@ function Save-SettingsFromUI {
     $script:cfg.CookieMode = $cm
     $script:cfg.CookieFile = if ($cm -eq "file") { $cv } else { "" }
     $script:cfg.CookieBrowser = if ($cm -eq "browser") { $cv } else { "" }
+    $script:cfg.LinkActionMode = if ((Get-Ctl "SetLinkActionMode").SelectedItem) { [string](Get-Ctl "SetLinkActionMode").SelectedItem.Tag } else { "auto" }
+    $script:cfg.SubfolderTemplate = (Get-Ctl "SetSubfolderTpl").Text.Trim()
+    $script:cfg.FilenameTemplate = (Get-Ctl "SetFilenameTpl").Text.Trim()
+    $script:cfg.CleanTitle = [bool](Get-Ctl "SetCleanTitle").IsChecked
     Save-AppSettings $script:cfg
     Refresh-SettingsUI
 }
@@ -2986,6 +3567,8 @@ function Create-JobObject([string]$url, [string]$title, [bool]$staged) {
         EmbedThumbnail = [bool](Get-Ctl "ChkThumb").IsChecked
         EmbedMetadata = [bool](Get-Ctl "ChkMeta").IsChecked
         CustomArgs = (Get-Ctl "TxtTaskArgs").Text.Trim()
+        RawTitle = ""; Channel = ""; Uploader = ""; UploadDate = ""; VideoId = ""; Playlist = ""
+        ThumbUrl = ""; ThumbPath = ""; ThumbSource = $null; MetaLoaded = $false
     }
     [void]$script:jobs.Add($job)
     return @{ Job = $job; Profile = $prof }
@@ -2994,6 +3577,11 @@ function Create-JobObject([string]$url, [string]$title, [bool]$staged) {
 (Get-Ctl "BtnAddQueue").Add_Click({
     $urls = Parse-InputUrls
     if ($urls.Count -eq 0) { Set-Toast "Вставьте ссылку http:// или https://"; return }
+    if ($script:cfg.LinkActionMode -eq "prompt" -and $urls.Count -eq 1) {
+        Invoke-UrlProbe $urls[0] "" $true
+        Set-Toast "Загружаю потоки и профили..."
+        return
+    }
     foreach ($u in $urls) {
         $pair = Create-JobObject $u $u $false
         Start-DownloadJob $pair.Job $script:cfg $pair.Profile
@@ -3131,7 +3719,37 @@ function Invoke-UrlProbe([string]$u, [string]$forStagedId, [bool]$openStreams) {
                 $sync.ProbeMeta = "Видео найдено: $($sync.ProbeEntries.Count) — можно добавить в «Подготовку» и настроить каждое!"
             } else {
                 $sync.ProbeIsPlaylist = $false
-                $sync.ProbeTitle = if ($obj.title) { [string]$obj.title } else { $url }
+                $rawT = if ($obj.title) { [string]$obj.title } else { $url }
+                $sync.ProbeTitle = $rawT
+                $sync.ProbeChannel = if ($obj.channel) { [string]$obj.channel } else { "" }
+                $sync.ProbeUploader = if ($obj.uploader) { [string]$obj.uploader } else { "" }
+                $sync.ProbeUploadDate = if ($obj.upload_date) { [string]$obj.upload_date } else { "" }
+                $sync.ProbeVideoId = if ($obj.id) { [string]$obj.id } else { "" }
+                $sync.ProbeThumbUrl = if ($obj.thumbnail) { [string]$obj.thumbnail } else { "" }
+                $sync.ProbeThumbPath = ""
+                if ($sync.ProbeThumbUrl) {
+                    try {
+                        $shaP = [System.Security.Cryptography.SHA256]::Create()
+                        $hP = ([System.BitConverter]::ToString($shaP.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($sync.ProbeThumbUrl)))).Replace("-", "").Substring(0, 24).ToLower()
+                        $td = Join-Path $env:TEMP "kachaem_thumbs"
+                        if (-not (Test-Path -LiteralPath $td)) { New-Item -ItemType Directory -Path $td -Force | Out-Null }
+                        $dstP = Join-Path $td "$hP.jpg"
+                        if (-not (Test-Path -LiteralPath $dstP)) {
+                            $rqP = [System.Net.HttpWebRequest]::Create($sync.ProbeThumbUrl)
+                            $rqP.Timeout = 8000; $rqP.UserAgent = "Mozilla/5.0"
+                            if ($proxyUrl) { $rqP.Proxy = New-Object System.Net.WebProxy($proxyUrl) }
+                            $rpP = $rqP.GetResponse()
+                            try {
+                                $stP = $rpP.GetResponseStream()
+                                $fsP = [System.IO.File]::Create($dstP)
+                                try { $stP.CopyTo($fsP) } finally { $fsP.Dispose() }
+                            } finally { $rpP.Dispose() }
+                        }
+                        if ((Test-Path -LiteralPath $dstP) -and (Get-Item -LiteralPath $dstP).Length -gt 512) {
+                            $sync.ProbeThumbPath = $dstP
+                        }
+                    } catch {}
+                }
                 $dur = if ($obj.duration) { [double]$obj.duration } else { 0.0 }
                 $sync.ProbeDuration = $dur
                 $vList = New-Object System.Collections.ArrayList
@@ -3197,15 +3815,73 @@ function Invoke-UrlProbe([string]$u, [string]$forStagedId, [bool]$openStreams) {
     $job = $script:jobs | Where-Object { $_.Id -eq $script:editingStagedId } | Select-Object -First 1
     if ($job) { Invoke-UrlProbe $job.Url $job.Id $true }
 })
+(Get-Ctl "BtnProbeRunProfile").Add_Click({
+    $u = [string]$script:sync.ProbeUrl
+    if (-not $u) { return }
+    $pId = if ((Get-Ctl "CmbProbeProfile").SelectedItem) { [string](Get-Ctl "CmbProbeProfile").SelectedItem.Tag } else { [string]$script:cfg.ActiveProfile }
+    $prof = (Get-MergedProfiles $script:cfg) | Where-Object { $_.Id -eq $pId } | Select-Object -First 1
+    if (-not $prof) { $prof = (Get-MergedProfiles $script:cfg)[0] }
+    $cleanT = if ($script:cfg.CleanTitle -ne $false) { Clean-VideoTitle ([string]$script:sync.ProbeTitle) $false } else { [string]$script:sync.ProbeTitle }
+    $pair = Create-JobObject $u $cleanT $false
+    $j = $pair.Job
+    $j.ProfileId = [string]$prof.Id; $j.ProfileName = [string]$prof.Name
+    $j.FormatId = ""; $j.VideoMode = "auto"
+    $j.Container = if ($prof.OutputContainer -in @("mkv", "mp4")) { [string]$prof.OutputContainer } else { "mp4" }
+    $j.AudioCodec = if ($prof.AudioCodec) { [string]$prof.AudioCodec } else { "auto" }
+    $j.AudioBitrate = if ($prof.AudioBitrate) { [int]$prof.AudioBitrate } else { 0 }
+    $j.RawTitle = [string]$script:sync.ProbeTitle; $j.Channel = [string]$script:sync.ProbeChannel
+    $j.Uploader = [string]$script:sync.ProbeUploader; $j.UploadDate = [string]$script:sync.ProbeUploadDate
+    $j.VideoId = [string]$script:sync.ProbeVideoId; $j.ThumbUrl = [string]$script:sync.ProbeThumbUrl
+    $j.ThumbPath = [string]$script:sync.ProbeThumbPath; $j.MetaLoaded = $true
+    Start-DownloadJob $j $script:cfg $prof
+    (Get-Ctl "StreamsPanel").Visibility = "Collapsed"
+    (Get-Ctl "ProbePanel").Visibility = "Collapsed"
+    (Get-Ctl "TxtUrl").Text = ""
+    Refresh-QueueUI
+    Set-Toast "Запущено по профилю «$($prof.Name)»"
+})
 (Get-Ctl "BtnPickStream").Add_Click({
     $sel = (Get-Ctl "LvStreams").SelectedItem
     if (-not $sel) { Set-Toast "Выберите поток в таблице"; return }
+    $wantConv = [bool](Get-Ctl "ChkStreamConvert").IsChecked
+    $vMode = if ($wantConv -and (Get-Ctl "StreamVideoMode").SelectedItem) { [string](Get-Ctl "StreamVideoMode").SelectedItem.Tag } else { "copy_all" }
+    $sCont = if ($wantConv -and (Get-Ctl "StreamCont").SelectedItem) { [string](Get-Ctl "StreamCont").SelectedItem.Tag } else { ([string]$sel.ExtText).ToLower() }
+    if ($sCont -notin @("mp4", "mkv")) { $sCont = "mp4" }
+    $sAc = if ($wantConv -and (Get-Ctl "StreamAudioCodec").SelectedItem) { [string](Get-Ctl "StreamAudioCodec").SelectedItem.Tag } else { "auto" }
+    $sAb = if ($wantConv -and (Get-Ctl "StreamAudioBitrate").SelectedItem) { [int](Get-Ctl "StreamAudioBitrate").SelectedItem.Tag } else { 0 }
     if ($script:sync.ProbeForStagedId) {
         (Get-Ctl "EdFormatId").Text = [string]$sel.FormatId
+        Select-ComboByTag (Get-Ctl "EdVideoMode") $vMode
+        Select-ComboByTag (Get-Ctl "EdContainer") $sCont
+        Select-ComboByTag (Get-Ctl "EdAudioCodec") $sAc
+        Set-AudioBitrateCombo (Get-Ctl "EdAudioBitrate") $sAc $sAb
         Set-Toast "Выбран поток itag $($sel.FormatId) ($($sel.HeightText) $($sel.CodecText)) — нажмите «Применить к видео»"
     } else {
-        (Get-Ctl "TxtSelectedFmt").Text = [string]$sel.FormatId
-        Set-Toast "Выбран поток itag $($sel.FormatId) ($($sel.HeightText) $($sel.CodecText))"
+        $u = [string]$script:sync.ProbeUrl
+        if (-not $u) {
+            (Get-Ctl "TxtSelectedFmt").Text = [string]$sel.FormatId
+            Set-Toast "Выбран поток itag $($sel.FormatId)"
+            return
+        }
+        $cleanT = if ($script:cfg.CleanTitle -ne $false) { Clean-VideoTitle ([string]$script:sync.ProbeTitle) $false } else { [string]$script:sync.ProbeTitle }
+        $pair = Create-JobObject $u $cleanT $false
+        $j = $pair.Job
+        $j.FormatId = [string]$sel.FormatId
+        $j.VideoMode = $vMode
+        $j.Container = $sCont
+        $j.AudioCodec = $sAc
+        $j.AudioBitrate = $sAb
+        $j.ProfileName = "Вручную ($($sel.HeightText))"
+        $j.RawTitle = [string]$script:sync.ProbeTitle; $j.Channel = [string]$script:sync.ProbeChannel
+        $j.Uploader = [string]$script:sync.ProbeUploader; $j.UploadDate = [string]$script:sync.ProbeUploadDate
+        $j.VideoId = [string]$script:sync.ProbeVideoId; $j.ThumbUrl = [string]$script:sync.ProbeThumbUrl
+        $j.ThumbPath = [string]$script:sync.ProbeThumbPath; $j.MetaLoaded = $true
+        Start-DownloadJob $j $script:cfg $pair.Profile
+        (Get-Ctl "StreamsPanel").Visibility = "Collapsed"
+        (Get-Ctl "ProbePanel").Visibility = "Collapsed"
+        (Get-Ctl "TxtUrl").Text = ""
+        Refresh-QueueUI
+        Set-Toast "Запущен поток itag $($sel.FormatId) ($($sel.HeightText))$(if($wantConv){' + конвертация'})"
     }
 })
 (Get-Ctl "BtnResetStream").Add_Click({
@@ -3378,7 +4054,7 @@ function Start-TvRepair([string]$mode) {
         $ws = New-Object -ComObject WScript.Shell
         $sc = $ws.CreateShortcut($lnkPath)
         $sc.TargetPath = $env:SELF; $sc.WorkingDirectory = $script:scriptDir
-        $sc.WindowStyle = 7; $sc.Description = "Качаем 2.10 (Windows)"
+        $sc.WindowStyle = 7; $sc.Description = "Качаем 2.11 (Windows)"
         if ($script:appIconPath -and (Test-Path -LiteralPath $script:appIconPath)) {
             $sc.IconLocation = "$($script:appIconPath),0"
         }
@@ -3466,7 +4142,14 @@ $timer.Add_Tick({
                 $lvS.Items.Clear()
                 foreach ($st in $script:sync.ProbeStreams) { [void]$lvS.Items.Add($st) }
                 if ($script:sync.ProbeOpenStreams -and $lvS.Items.Count -gt 0) {
-                    (Get-Ctl "TxtStreamsTitle").Text = "Потоки для: $($script:sync.ProbeTitle)"
+                    $dispTitle = if ($script:cfg.CleanTitle -ne $false) { Clean-VideoTitle ([string]$script:sync.ProbeTitle) $false } else { [string]$script:sync.ProbeTitle }
+                    (Get-Ctl "TxtStreamsTitle").Text = $dispTitle
+                    $chInfo = if ($script:sync.ProbeChannel) { $script:sync.ProbeChannel } else { $script:sync.ProbeUploader }
+                    $dtInfo = Format-UploadDateStr ([string]$script:sync.ProbeUploadDate)
+                    (Get-Ctl "TxtStreamsMeta").Text = (@($chInfo, $dtInfo, "потоков: $($lvS.Items.Count)") | Where-Object { $_ }) -join " · "
+                    (Get-Ctl "ImgProbeThumb").Source = Get-ThumbBitmap ([string]$script:sync.ProbeThumbPath)
+                    (Get-Ctl "ChkStreamConvert").IsChecked = $false
+                    (Get-Ctl "StreamConvertOpts").Visibility = "Collapsed"
                     (Get-Ctl "StreamsPanel").Visibility = "Visible"
                 }
             }

@@ -1,5 +1,5 @@
 @echo off
-title Kachaem CLI v3.36
+title Kachaem CLI v3.37
 set "SELF=%~f0"
 set "ERR_LOG=%~dp0youtube_tv_downloader_error.log"
 set "TMP_PS1=%TEMP%\yt_tv_dl_%RANDOM%%RANDOM%.ps1"
@@ -32,9 +32,9 @@ exit /b %RC%
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$Host.UI.RawUI.WindowTitle = "Качаем CLI v3.36 — Профили, аудио, потоки, Mihomo"
+$Host.UI.RawUI.WindowTitle = "Качаем CLI v3.37 — Профили, аудио, потоки, именование, Mihomo"
 
-$scriptVersion = "v3.36"
+$scriptVersion = "v3.37"
 $script:mihomoSession = $null
 $scriptDir     = Split-Path -Parent $env:SELF
 $toolsDir      = Join-Path $scriptDir "tools"
@@ -1530,6 +1530,10 @@ function Load-Settings {
         $embedMetadata  = if ($obj.PSObject.Properties['EmbedMetadata']) { [bool]$obj.EmbedMetadata } else { $true }
         $customArgs     = if ($obj.PSObject.Properties['CustomArgs'] -and $obj.CustomArgs) { [string]$obj.CustomArgs } else { "" }
         $bgProxySearch  = if ($obj.PSObject.Properties['BgProxySearch']) { [bool]$obj.BgProxySearch } else { $true }
+        $linkActionMode = if ($obj.PSObject.Properties['LinkActionMode'] -and ([string]$obj.LinkActionMode -in @('auto', 'prompt'))) { [string]$obj.LinkActionMode } else { "auto" }
+        $subTpl         = if ($obj.PSObject.Properties['SubfolderTemplate']) { [string]$obj.SubfolderTemplate } else { "{channel}" }
+        $fileTpl        = if ($obj.PSObject.Properties['FilenameTemplate'] -and $obj.FilenameTemplate) { [string]$obj.FilenameTemplate } else { "{date} - {title}" }
+        $cleanTitle     = if ($obj.PSObject.Properties['CleanTitle']) { [bool]$obj.CleanTitle } else { $true }
         return [PSCustomObject]@{
             TargetHeight      = [int]$obj.TargetHeight
             QualityLabel      = [string]$obj.QualityLabel
@@ -1565,6 +1569,10 @@ function Load-Settings {
             EmbedMetadata     = [bool]$embedMetadata
             CustomArgs        = [string]$customArgs
             AutoMihomoLifecycle = [bool]$autoMihomo
+            LinkActionMode    = [string]$linkActionMode
+            SubfolderTemplate = [string]$subTpl
+            FilenameTemplate  = [string]$fileTpl
+            CleanTitle        = [bool]$cleanTitle
         }
     } catch {
         return $null
@@ -2446,6 +2454,10 @@ function Run-SettingsWizard($prev, $hw) {
     $keepEmbedThumbnail = if ($prev -and $prev.PSObject.Properties['EmbedThumbnail']) { [bool]$prev.EmbedThumbnail } else { $false }
     $keepEmbedMetadata  = if ($prev -and $prev.PSObject.Properties['EmbedMetadata']) { [bool]$prev.EmbedMetadata } else { $true }
     $keepCustomArgs     = if ($prev -and $prev.PSObject.Properties['CustomArgs'] -and $prev.CustomArgs) { [string]$prev.CustomArgs } else { "" }
+    $keepLinkAction     = if ($prev -and $prev.PSObject.Properties['LinkActionMode'] -and ([string]$prev.LinkActionMode -in @('auto','prompt'))) { [string]$prev.LinkActionMode } else { "auto" }
+    $keepSubTpl         = if ($prev -and $prev.PSObject.Properties['SubfolderTemplate']) { [string]$prev.SubfolderTemplate } else { "{channel}" }
+    $keepFileTpl        = if ($prev -and $prev.PSObject.Properties['FilenameTemplate'] -and $prev.FilenameTemplate) { [string]$prev.FilenameTemplate } else { "{date} - {title}" }
+    $keepCleanTitle     = if ($prev -and $prev.PSObject.Properties['CleanTitle']) { [bool]$prev.CleanTitle } else { $true }
 
     $newCfg = [PSCustomObject]@{
         TargetHeight      = [int]$targetHeight
@@ -2481,6 +2493,10 @@ function Run-SettingsWizard($prev, $hw) {
         EmbedThumbnail    = [bool]$keepEmbedThumbnail
         EmbedMetadata     = [bool]$keepEmbedMetadata
         CustomArgs        = [string]$keepCustomArgs
+        LinkActionMode    = [string]$keepLinkAction
+        SubfolderTemplate = [string]$keepSubTpl
+        FilenameTemplate  = [string]$keepFileTpl
+        CleanTitle        = [bool]$keepCleanTitle
     }
     Save-Settings $newCfg
     return $newCfg
@@ -2494,6 +2510,94 @@ function Get-SafeFileName([string]$name) {
     if ($clean.Length -gt 200) { $clean = $clean.Substring(0, 200).Trim() }
     if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "video" }
     return $clean
+}
+
+function Format-UploadDateStr([string]$raw) {
+    if (-not $raw) { return "" }
+    $d = $raw.Trim()
+    if ($d -match '^(\d{4})(\d{2})(\d{2})$') { return "$($Matches[1]).$($Matches[2]).$($Matches[3])" }
+    if ($d -match '^(\d{4})-(\d{2})-(\d{2})') { return "$($Matches[1]).$($Matches[2]).$($Matches[3])" }
+    return ""
+}
+
+function Clean-VideoTitle([string]$raw, [bool]$forFileName = $true) {
+    if (-not $raw) { if ($forFileName) { return "video" } else { return "" } }
+    $s = $raw
+    $s = [regex]::Replace($s, 'https?://\S+|www\.\S+', ' ')
+    $s = [regex]::Replace($s, '[\u200B-\u200D\uFEFF]', '')
+    $s = [regex]::Replace($s, '(?<!\w)#[\p{L}\p{N}_-]+', ' ')
+    $s = [regex]::Replace($s, '[^\p{L}\p{N}\s.,!?:;\-\u2013\u2014()"''\u00AB\u00BB]', ' ')
+    if ($forFileName) {
+        $s = $s.Replace(':', ' -')
+        $s = [regex]::Replace($s, '[\\/*?"<>|]', ' ')
+    }
+    $s = [regex]::Replace($s, '\s+', ' ').Trim()
+    $s = [regex]::Replace($s, '\s+([.,!?;:])', '$1')
+    $s = [regex]::Replace($s, '([.,!?;:])\1{2,}', '$1')
+    if ($forFileName) {
+        $s = $s.Trim(' ', '.', '-', '_', ',', ';', ':')
+        if ($s.Length -gt 140) { $s = $s.Substring(0, 140).Trim(' ', '.', '-', '_') }
+        if (-not $s) { $s = "video" }
+    }
+    return $s
+}
+
+function Sanitize-FolderSegment([string]$raw) {
+    if (-not $raw) { return "" }
+    $s = Clean-VideoTitle $raw $true
+    $s = [regex]::Replace($s, '[\\/:*?"<>|]', ' ')
+    $s = [regex]::Replace($s, '\s+', ' ').Trim(' ', '.', '-')
+    if ($s.Length -gt 80) { $s = $s.Substring(0, 80).Trim(' ', '.', '-') }
+    if ($s -eq "video") { return "" }
+    return $s
+}
+
+function Expand-NamingTemplate([string]$tpl, [hashtable]$tokens) {
+    $res = $tpl
+    foreach ($k in $tokens.Keys) { $res = $res.Replace("{$k}", [string]$tokens[$k]) }
+    $res = [regex]::Replace($res, '^\s*[-_.\u2013\u2014]+\s*|\s*[-_.\u2013\u2014]+\s*$', '')
+    $res = [regex]::Replace($res, '\s+-\s+-\s+', ' - ')
+    $res = [regex]::Replace($res, '\s+', ' ').Trim()
+    return $res
+}
+
+function Resolve-NamingOutputPath([string]$baseOutDir, $cfg, [hashtable]$meta) {
+    $cleanOn = ($cfg.CleanTitle -ne $false)
+    $rawTitle = [string]$meta.Title
+    $titleForName = if ($cleanOn) { Clean-VideoTitle $rawTitle $true } else { Get-SafeFileName $rawTitle }
+    if (-not $titleForName) { $titleForName = "video" }
+    $dateStr = Format-UploadDateStr ([string]$meta.UploadDate)
+    $yearStr = if ($dateStr.Length -ge 4) { $dateStr.Substring(0, 4) } else { "" }
+    $ch = if ($meta.Channel) { [string]$meta.Channel } else { [string]$meta.Uploader }
+    $up = if ($meta.Uploader) { [string]$meta.Uploader } else { $ch }
+    $tokens = @{
+        channel  = Sanitize-FolderSegment $ch
+        uploader = Sanitize-FolderSegment $up
+        date     = $dateStr
+        year     = $yearStr
+        title    = $titleForName
+        playlist = Sanitize-FolderSegment ([string]$meta.Playlist)
+        index    = [string]$meta.Index
+        id       = [string]$meta.Id
+        res      = [string]$meta.Res
+    }
+    $subTpl = if ($cfg.PSObject.Properties['SubfolderTemplate']) { [string]$cfg.SubfolderTemplate } else { "{channel}" }
+    $subTpl = $subTpl.Trim()
+    $finalDir = $baseOutDir
+    if ($subTpl) {
+        foreach ($seg in ($subTpl -split '[\\/]+')) {
+            $expanded = Expand-NamingTemplate $seg $tokens
+            $cleanSeg = Sanitize-FolderSegment $expanded
+            if ($cleanSeg) { $finalDir = Join-Path $finalDir $cleanSeg }
+        }
+    }
+    $fileTpl = if ($cfg.PSObject.Properties['FilenameTemplate'] -and $cfg.FilenameTemplate) { [string]$cfg.FilenameTemplate } else { "{date} - {title}" }
+    $fileBase = Expand-NamingTemplate $fileTpl $tokens
+    $fileBase = [regex]::Replace($fileBase, '[\\/:*?"<>|]', ' ')
+    $fileBase = [regex]::Replace($fileBase, '\s+', ' ').Trim(' ', '.', '-')
+    if (-not $fileBase) { $fileBase = $titleForName }
+    if ($fileBase.Length -gt 150) { $fileBase = $fileBase.Substring(0, 150).Trim(' ', '.', '-') }
+    return @{ OutDir = $finalDir; BaseName = $fileBase }
 }
 
 function Format-Duration([double]$sec) {
@@ -4574,8 +4678,22 @@ if ($cfg) {
                 Write-Host "  [4] Вшивать обложку: $thmTxt"
                 Write-Host "  [5] Вшивать метаданные: $metTxt"
                 Write-Host "  [6] Доп. флаги yt-dlp (шаблон): $cstTxt"
+                $lamTxt = if ($cfg.LinkActionMode -eq 'prompt') { "Меню выбора потока и профиля" } else { "Сразу качать по активному профилю" }
+                $subTplShow = if ($cfg.PSObject.Properties['SubfolderTemplate']) { [string]$cfg.SubfolderTemplate } else { "{channel}" }
+                if (-not $subTplShow) { $subTplShow = "(без подпапки)" }
+                $fileTplShow = if ($cfg.PSObject.Properties['FilenameTemplate'] -and $cfg.FilenameTemplate) { [string]$cfg.FilenameTemplate } else { "{date} - {title}" }
+                $clnTxt = if ($cfg.CleanTitle -ne $false) { "ВКЛ (убирать #хештеги, эмодзи, мусор)" } else { "ВЫКЛ" }
+                Write-Host "  [7] При добавлении ссылки: $lamTxt"
+                Write-Host "  [8] Шаблон подпапки: $subTplShow"
+                Write-Host "  [9] Шаблон имени файла: $fileTplShow"
+                Write-Host "  [10] Очистка названия видео: $clnTxt"
+                $prevRes = Resolve-NamingOutputPath "C:\Downloads" $cfg @{
+                    Title = "Обзор ТВ #shorts 🔥: тест (2026)!"; Channel = "Техно Обзоры"; Uploader = "Алексей"
+                    UploadDate = "20261230"; Playlist = "Обзоры"; Index = "01"; Id = "abc123"; Res = "1080p"
+                }
+                Write-Host "      Пример: $($prevRes.OutDir.Replace('C:\Downloads','').TrimStart('\','/'))\$($prevRes.BaseName).mp4" -ForegroundColor DarkGray
                 Write-Host "  [0] Назад"
-                $yCh = (Read-Host "Ваш выбор [0-6]").Trim()
+                $yCh = (Read-Host "Ваш выбор [0-10]").Trim()
                 if ($yCh -eq '0' -or [string]::IsNullOrWhiteSpace($yCh)) { break }
                 if ($yCh -eq '1') {
                     $cfg.UseArchive = (-not [bool]$cfg.UseArchive)
@@ -4601,6 +4719,22 @@ if ($cfg) {
                     Write-Host "  Введите доп. флаги yt-dlp (или '-' чтобы очистить):" -ForegroundColor Gray
                     $ca = (Read-Host "  Флаги").Trim()
                     $cfg.CustomArgs = if ($ca -eq '-') { "" } else { $ca }
+                    Save-Settings $cfg
+                } elseif ($yCh -eq '7') {
+                    $cfg.LinkActionMode = if ($cfg.LinkActionMode -eq 'prompt') { "auto" } else { "prompt" }
+                    Save-Settings $cfg
+                } elseif ($yCh -eq '8') {
+                    Write-Host "  Теги: {channel}, {uploader}, {playlist}, {year}, {date}. Введите '-' для отключения подпапки." -ForegroundColor Gray
+                    $st = (Read-Host "  Подпапка [Enter = оставить]").Trim()
+                    if ($st -eq '-') { $cfg.SubfolderTemplate = "" } elseif ($st) { $cfg.SubfolderTemplate = $st }
+                    Save-Settings $cfg
+                } elseif ($yCh -eq '9') {
+                    Write-Host "  Теги: {date}, {year}, {title}, {channel}, {uploader}, {playlist}, {index}, {id}, {res}." -ForegroundColor Gray
+                    $ft = (Read-Host "  Имя файла [Enter = оставить]").Trim()
+                    if ($ft) { $cfg.FilenameTemplate = $ft }
+                    Save-Settings $cfg
+                } elseif ($yCh -eq '10') {
+                    $cfg.CleanTitle = (-not ($cfg.CleanTitle -ne $false))
                     Save-Settings $cfg
                 }
             }
@@ -4834,20 +4968,23 @@ if ($urls.Count -eq 0) {
     exit 0
 }
 
-$batchAutoMode = $false
-if ($urls.Count -gt 1) {
-    $bmAns = (Read-Host "`nВ очереди $($urls.Count) видео. [Enter = сначала настроить каждое видео (поток/аудио), потом всё скачается само | A = авто по профилю]").Trim()
+$autoLinkStart = ($cfg.LinkActionMode -ne 'prompt')
+$batchAutoMode = $autoLinkStart
+if (-not $autoLinkStart -and $urls.Count -gt 1) {
+    $bmAns = (Read-Host "`nВ очереди $($urls.Count) видео. [Enter = настроить каждое видео (поток/профиль/конвертация) | A = авто по профилю]").Trim()
     $batchAutoMode = ($bmAns -match '^(a|A|ф|Ф)$')
 }
 
 $sessionSectionRange = ""
 $sessionSplitChapters = $false
-$cutAns = (Read-Host "Вырезать фрагмент? (пример: 00:01:00-00:05:30 | Enter = полностью)").Trim()
-if ($cutAns -and $cutAns -match '^\*?\d{1,2}:\d{2}(:\d{2})?-\d{1,2}:\d{2}(:\d{2})?$') {
-    $sessionSectionRange = if ($cutAns.StartsWith("*")) { $cutAns } else { "*$cutAns" }
+if (-not $autoLinkStart) {
+    $cutAns = (Read-Host "Вырезать фрагмент? (пример: 00:01:00-00:05:30 | Enter = полностью)").Trim()
+    if ($cutAns -and $cutAns -match '^\*?\d{1,2}:\d{2}(:\d{2})?-\d{1,2}:\d{2}(:\d{2})?$') {
+        $sessionSectionRange = if ($cutAns.StartsWith("*")) { $cutAns } else { "*$cutAns" }
+    }
+    $chapAns = (Read-Host "Разбить видео по главам (--split-chapters)? (Y/N) [Enter = N]").Trim()
+    $sessionSplitChapters = ($chapAns -match '^(y|Y|д|Д|yes|да)$')
 }
-$chapAns = (Read-Host "Разбить видео по главам (--split-chapters)? (Y/N) [Enter = N]").Trim()
-$sessionSplitChapters = ($chapAns -match '^(y|Y|д|Д|yes|да)$')
 $isAudioProfile = ($activeProfile.PSObject.Properties['AudioOnly'] -and [bool]$activeProfile.AudioOnly)
 
 # 4. Проверка потоков каждого видео (с безопасной копией cookies.txt и повтором при сбое)
@@ -5146,10 +5283,16 @@ foreach ($url in $urls) {
         continue
     }
 
-    $title    = if ($info.title) { [string]$info.title }
+    $rawTitle = if ($info.title) { [string]$info.title }
                 elseif ($info.fulltitle) { [string]$info.fulltitle }
                 else { "video_$idx" }
+    $title    = if ($cfg.CleanTitle -ne $false) { Clean-VideoTitle $rawTitle $false } else { $rawTitle }
     $vidId    = if ($info.id) { [string]$info.id } else { "id$idx" }
+    $vidChannel  = if ($info.channel) { [string]$info.channel } else { "" }
+    $vidUploader = if ($info.uploader) { [string]$info.uploader } else { "" }
+    $vidUploadDate = if ($info.upload_date) { [string]$info.upload_date } else { "" }
+    $vidPlaylist = if ($info.playlist_title) { [string]$info.playlist_title } else { "" }
+    $vidPlIndex  = if ($info.playlist_index) { [string]$info.playlist_index } else { "" }
     $durText  = Format-Duration ([double]($info.duration))
 
     $vFormats = @($info.formats | Where-Object { $_.vcodec -and $_.vcodec -ne 'none' -and $_.height -and [int]$_.height -gt 0 })
@@ -5205,7 +5348,67 @@ foreach ($url in $urls) {
     $jobAudioCodec   = if ($activeProfile.PSObject.Properties['AudioCodec'] -and ([string]$activeProfile.AudioCodec -in @('auto', 'aac', 'ac3', 'mp3', 'opus'))) { [string]$activeProfile.AudioCodec } else { 'auto' }
     $jobAudioBitrate = if ($activeProfile.PSObject.Properties['AudioBitrate']) { [int]$activeProfile.AudioBitrate } else { 0 }
 
-    if ($isAudioProfile) {
+    $jobProfName = [string]$activeProfile.Name
+    $promptHandled = $false
+    if (-not $batchAutoMode -and $cfg.LinkActionMode -eq 'prompt') {
+        Write-Host "`n  [МЕНЮ ВЫБОРА] Выберите профиль (быстро) или конкретный поток (вручную):" -ForegroundColor Cyan
+        Write-CompactStreamTable $vFormats $aFormats $durSecVal $effectiveH
+        $allProfs = Get-MergedProfiles $cfg
+        for ($pi = 0; $pi -lt $allProfs.Count; $pi++) {
+            Write-Host "    [P$($pi + 1)] Профиль: $($allProfs[$pi].Name)" -ForegroundColor Gray
+        }
+        $mAns = (Read-Host "  [Enter = текущий профиль | P1..P$($allProfs.Count) = профиль | L = все потоки вручную | S = пропустить]").Trim()
+        if ($mAns -match '^(s|S|ы|Ы)$') {
+            $skipVideo = $true; $promptHandled = $true
+        } elseif ($mAns -match '^[pPзЗ](\d+)$') {
+            $pIdx = [int]$Matches[1] - 1
+            if ($pIdx -ge 0 -and $pIdx -lt $allProfs.Count) {
+                $selProf = $allProfs[$pIdx]
+                $jobProfName = [string]$selProf.Name
+                $jobOutCont = if ($selProf.OutputContainer -in @('mkv','mp4')) { [string]$selProf.OutputContainer } else { 'mp4' }
+                $jobAudioCodec = if ($selProf.AudioCodec -in @('auto','aac','ac3','mp3','opus')) { [string]$selProf.AudioCodec } else { 'auto' }
+                $jobAudioBitrate = if ($selProf.AudioBitrate) { [int]$selProf.AudioBitrate } else { 0 }
+                $selPol = if ($selProf.ConvertPolicy) { [string]$selProf.ConvertPolicy } else { 'if_needed' }
+                $selH = if ($selProf.TargetHeight -and [int]$selProf.TargetHeight -gt 0) { [int]$selProf.TargetHeight } else { [int]$maxH }
+                $effectiveH = [Math]::Min([int]$maxH, $selH)
+                $convertH = $effectiveH
+                $needsConvert = ($selPol -eq 'always')
+                if ($selProf.PSObject.Properties['AudioOnly'] -and [bool]$selProf.AudioOnly) {
+                    $isAudioProfile = $true
+                    $needsConvert = $false
+                }
+                Write-Ok "  [ПРОФИЛЬ] Применён профиль «$jobProfName» — запуск по его настройкам."
+                $promptHandled = $true
+            }
+        } elseif ($mAns -match '^(l|L|д|Д)$') {
+            $listRes = Show-DetailedStreamSelector $vFormats $aFormats $durSecVal $effectiveH $false $activeEnc $lowPowerConvert
+            if ($listRes.Action -eq "skip") {
+                $skipVideo = $true; $promptHandled = $true
+            } elseif ($listRes.Action -eq "chosen") {
+                $manualChosen = $true; $promptHandled = $true
+                $pick = $listRes.Fmt; $pickAud = $listRes.Audio
+                $sourceFmtId = [string]$pick.format_id; $audioFmtId = [string]$pickAud.FmtId; $srcIsMuxed = [bool]$pickAud.IsMuxed
+                $srcHeight = if ($pick.height) { [int]$pick.height } else { $effectiveH }
+                $nativeDesc = [string]$listRes.Desc
+                $convQ = (Read-Host "  Конвертировать видео после скачивания? (Y/N) [Enter = N]").Trim()
+                if ($convQ -match '^(y|Y|д|Д|yes|да)$') {
+                    $needsConvert = $true; $nativeFmtId = $null; $convertH = $srcHeight
+                    $cAns = (Read-Host "    Контейнер: [1] MP4  [2] MKV [Enter = 1]").Trim()
+                    $jobOutCont = if ($cAns -eq '2') { 'mkv' } else { 'mp4' }
+                    $audPick = Read-AudioCodecAndBitrate $jobAudioCodec $jobAudioBitrate
+                    $jobAudioCodec = $audPick.Codec; $jobAudioBitrate = [int]$audPick.Bitrate
+                    Write-Warn "  [РУЧНОЙ + КОНВ.] $nativeDesc -> $($jobOutCont.ToUpper()), аудио: $(Format-AudioSpecLabel $jobAudioCodec $jobAudioBitrate)"
+                } else {
+                    $needsConvert = $false; $nativeFmtId = $sourceFmtId; $convertH = $srcHeight
+                    Write-Ok "  [РУЧНОЙ] $nativeDesc — без перекодирования."
+                }
+            }
+        }
+    }
+
+    if ($promptHandled) {
+        # Handled by prompt menu above
+    } elseif ($isAudioProfile) {
         $afShow = if ($activeProfile.PSObject.Properties['AudioFormat'] -and $activeProfile.AudioFormat) { ([string]$activeProfile.AudioFormat).ToUpper() } else { "MP3" }
         $nativeDesc = "лучший аудиопоток -> $afShow (обложка + метаданные)"
         Write-Ok "  [АУДИО] $nativeDesc"
@@ -5559,12 +5762,28 @@ foreach ($url in $urls) {
         }
     }
 
+    $namedPath = Resolve-NamingOutputPath $jobOutDir $cfg @{
+        Title      = $rawTitle
+        Channel    = $vidChannel
+        Uploader   = $vidUploader
+        UploadDate = $vidUploadDate
+        Playlist   = $vidPlaylist
+        Index      = $vidPlIndex
+        Id         = $vidId
+        Res        = if ($srcHeight -gt 0) { "${srcHeight}p" } else { "" }
+    }
+    $finalJobOutDir = $namedPath.OutDir
+    if (-not (Test-Path -LiteralPath $finalJobOutDir)) {
+        try { New-Item -ItemType Directory -Path $finalJobOutDir -Force | Out-Null } catch { $finalJobOutDir = $jobOutDir }
+    }
+    Write-Host "  Файл:      $($finalJobOutDir.Replace($outDir,'').TrimStart('\','/'))\$($namedPath.BaseName).$jobOutCont" -ForegroundColor DarkGray
+
     $jobs.Add([PSCustomObject]@{
         Index           = $idx
         Url             = $url
         Id              = $vidId
         Title           = $title
-        SafeTitle       = (Get-SafeFileName $title)
+        SafeTitle       = $namedPath.BaseName
         DurationSec     = $durSecVal
         EffectiveH      = [int]$effectiveH
         SrcHeight       = [int]$srcHeight
@@ -5579,14 +5798,14 @@ foreach ($url in $urls) {
         EncoderInfo     = $activeEnc
         LowPowerConvert = $lowPowerConvert
         LoopMode        = $loopMode
-        ProfileName     = [string]$activeProfile.Name
+        ProfileName     = $jobProfName
         SegFormat       = [string]$activeProfile.SegFormat
         OutputContainer = $jobOutCont
         MaxBitrateKbps  = [int]$activeProfile.MaxBitrateKbps
         MaxFileGB       = [double]$activeProfile.MaxFileGB
         StrictMaxSize   = [bool]$activeProfile.StrictMaxSize
         Fragments       = $fragments
-        OutDir          = $jobOutDir
+        OutDir          = $finalJobOutDir
         ClientArg       = $winningClient
         UseCookies      = [bool]$winningUseCookies
         AudioOnly       = [bool]$isAudioProfile
@@ -5630,11 +5849,15 @@ if ($freeGB -ge 0) {
     }
 }
 Write-Ok "К загрузке готово видео: $($jobs.Count)"
-$go = Read-Host "Начать загрузку? (Y/N) [Enter = Y]"
-if ($go -match '^(n|N|н|Н|no|нет)$') {
-    Write-Warn "Отменено."
-    Stop-MihomoAutoProxy $script:mihomoSession
-    exit 0
+if (-not $autoLinkStart) {
+    $go = Read-Host "Начать загрузку? (Y/N) [Enter = Y]"
+    if ($go -match '^(n|N|н|Н|no|нет)$') {
+        Write-Warn "Отменено."
+        Stop-MihomoAutoProxy $script:mihomoSession
+        exit 0
+    }
+} else {
+    Write-Info "Автозапуск по профилю «$($activeProfile.Name)» (без подтверждения)..."
 }
 
 # 5. Создание и параллельный запуск окон-загрузчиков

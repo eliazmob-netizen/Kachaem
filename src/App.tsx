@@ -31,7 +31,9 @@ import {
   ProfileItem,
   STUDIO_VERSION,
   SponsorBlockMode,
+  buildOutputPathPreview,
   buildYtDlpCommand,
+  cleanVideoTitle,
   getAudioBitrateOptions,
   getAudioCodecLabel,
   getMergedProfiles,
@@ -88,6 +90,10 @@ function loadStoredSettings(): AppSettings {
       BgProxySearch: parsed.BgProxySearch !== false,
       AutoMihomoLifecycle: parsed.AutoMihomoLifecycle !== false,
       AppIconId: parsed.AppIconId || 'compass_k',
+      LinkActionMode: parsed.LinkActionMode === 'prompt' ? 'prompt' : 'auto',
+      SubfolderTemplate: typeof parsed.SubfolderTemplate === 'string' ? parsed.SubfolderTemplate : '{channel}',
+      FilenameTemplate: parsed.FilenameTemplate || '{date} - {title}',
+      CleanTitle: parsed.CleanTitle !== false,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -155,6 +161,7 @@ export function App() {
   const [bThumb, setBThumb] = useState<boolean>(settings.EmbedThumbnail);
   const [bMeta, setBMeta] = useState<boolean>(settings.EmbedMetadata);
   const [bExtra, setBExtra] = useState('');
+  const [sampleDirtyTitle, setSampleDirtyTitle] = useState('🔥 Куда исчезли рыцарские ордена? #история #shorts [HD]');
 
   const profiles = useMemo(() => getMergedProfiles(settings), [settings]);
   const activeProfile = useMemo(
@@ -228,6 +235,10 @@ export function App() {
           BgProxySearch: parsed.BgProxySearch !== false,
           AutoMihomoLifecycle: parsed.AutoMihomoLifecycle !== false,
           AppIconId: parsed.AppIconId || 'compass_k',
+          LinkActionMode: parsed.LinkActionMode === 'prompt' ? 'prompt' : 'auto',
+          SubfolderTemplate: typeof parsed.SubfolderTemplate === 'string' ? parsed.SubfolderTemplate : '{channel}',
+          FilenameTemplate: parsed.FilenameTemplate || '{date} - {title}',
+          CleanTitle: parsed.CleanTitle !== false,
         };
         if (next.ProxyMode === 'mihomo_sub') {
           next.CookieMode = 'none';
@@ -653,7 +664,7 @@ export function App() {
                   </span>
                 </div>
                 <p className="text-sm text-slate-600 leading-relaxed max-w-3xl">
-                  Проект лежит в папке <span className="font-mono text-slate-800">android/</span>, а сценарий сборки — в <span className="font-mono text-slate-800">.github/workflows/build-android-apk.yml</span>. После синхронизации GitHub Actions автоматически собирает готовый <span className="font-mono text-slate-800">kachaem-android-v1.8.apk</span> (со встроенным ядром Mihomo) вместе с <span className="font-mono text-slate-800">update.json</span> для автообновления поверх предыдущей версии в GitHub Releases.
+                  Проект лежит в папке <span className="font-mono text-slate-800">android/</span>, а сценарий сборки — в <span className="font-mono text-slate-800">.github/workflows/build-android-apk.yml</span>. После синхронизации GitHub Actions автоматически собирает готовый <span className="font-mono text-slate-800">kachaem-android-v1.9.apk</span> (со встроенным ядром Mihomo) вместе с <span className="font-mono text-slate-800">update.json</span> для автообновления поверх предыдущей версии в GitHub Releases.
                 </p>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
@@ -705,7 +716,7 @@ export function App() {
                     <div className="text-xs text-slate-400 font-mono">03</div>
                     <div className="font-semibold text-slate-900">Скачайте APK</div>
                     <p className="text-slate-600 leading-relaxed">
-                      Откройте раздел Releases (или прямую ссылку в Summary последнего запуска Actions) и скачайте готовый файл <span className="font-mono text-slate-800">kachaem-android-v1.8.apk</span>. Дальше приложение обновляется само поверх старой версии.
+                      Откройте раздел Releases (или прямую ссылку в Summary последнего запуска Actions) и скачайте готовый файл <span className="font-mono text-slate-800">kachaem-android-v1.9.apk</span>. Дальше приложение обновляется само поверх старой версии.
                     </p>
                   </div>
                 </div>
@@ -1354,6 +1365,137 @@ export function App() {
                       onChange={(e) => updateSettings({ MaxParallel: Math.min(10, Math.max(0, Number(e.target.value) || 0)) })}
                       className={`${inputCls} tabular-nums`}
                     />
+                  </div>
+                </div>
+
+                {/* Link Action & File Naming */}
+                <div className="pt-4 border-t border-slate-200 space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs text-slate-500 mb-1.5">Поведение при добавлении ссылки</label>
+                      <select
+                        value={settings.LinkActionMode}
+                        onChange={(e) => updateSettings({ LinkActionMode: e.target.value as AppSettings['LinkActionMode'] })}
+                        className={inputCls}
+                      >
+                        <option value="auto">Сразу качать по активному профилю</option>
+                        <option value="prompt">Меню выбора потока и профиля</option>
+                      </select>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        {settings.LinkActionMode === 'auto'
+                          ? 'Без лишних подтверждений: ссылка сразу идёт в загрузку с настройками активного профиля.'
+                          : 'Сначала показывает потоки видео (с вопросом о конвертации) и кнопки быстрого запуска по профилю.'}
+                      </p>
+                    </div>
+                    <div className="flex items-start pt-5">
+                      <label className="inline-flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={settings.CleanTitle}
+                          onChange={(e) => updateSettings({ CleanTitle: e.target.checked })}
+                          className="accent-blue-600 w-4 h-4"
+                        />
+                        Очищать название от хэштегов и мусора
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <label className="block text-xs text-slate-500">Шаблон подпапки (пусто = без подпапки)</label>
+                      <input
+                        type="text"
+                        value={settings.SubfolderTemplate}
+                        onChange={(e) => updateSettings({ SubfolderTemplate: e.target.value })}
+                        placeholder="{channel}"
+                        className={`${inputCls} font-mono text-xs`}
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          ['', 'Без подпапки'],
+                          ['{channel}', 'Канал'],
+                          ['{uploader}', 'Автор'],
+                          ['{channel}/{year}', 'Канал/Год'],
+                          ['{playlist}', 'Плейлист'],
+                          ['{date}', 'Дата'],
+                        ].map(([tpl, label]) => (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => updateSettings({ SubfolderTemplate: tpl })}
+                            className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer border ${
+                              settings.SubfolderTemplate === tpl
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="block text-xs text-slate-500">Шаблон имени файла</label>
+                      <input
+                        type="text"
+                        value={settings.FilenameTemplate}
+                        onChange={(e) => updateSettings({ FilenameTemplate: e.target.value })}
+                        placeholder="{date} - {title}"
+                        className={`${inputCls} font-mono text-xs`}
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          ['{date}', '+Дата'],
+                          ['{title}', '+Название'],
+                          ['{channel}', '+Канал'],
+                          ['{uploader}', '+Автор'],
+                          ['{year}', '+Год'],
+                          ['{res}', '+Качество'],
+                          ['{id}', '+ID'],
+                        ].map(([tok, label]) => (
+                          <button
+                            key={tok}
+                            type="button"
+                            onClick={() =>
+                              updateSettings({
+                                FilenameTemplate: settings.FilenameTemplate.trim()
+                                  ? `${settings.FilenameTemplate.trim()} - ${tok}`
+                                  : tok,
+                              })
+                            }
+                            className="px-2 py-1 rounded text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 cursor-pointer"
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Проверка очистки названия</label>
+                        <input
+                          type="text"
+                          value={sampleDirtyTitle}
+                          onChange={(e) => setSampleDirtyTitle(e.target.value)}
+                          className={`${inputCls} text-xs`}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-[11px] text-slate-500">Итоговый путь (YouTube / Rutube)</div>
+                        <div className="px-3 py-2 rounded-lg bg-white border border-slate-200 font-mono text-xs text-slate-800 break-all">
+                          {buildOutputPathPreview(settings, sampleDirtyTitle)}
+                        </div>
+                        {settings.CleanTitle && (
+                          <div className="text-[11px] text-emerald-700">
+                            Заголовок: {cleanVideoTitle(sampleDirtyTitle, false)}
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 </div>
 

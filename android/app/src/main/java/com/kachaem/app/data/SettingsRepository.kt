@@ -49,6 +49,10 @@ class SettingsRepository(private val context: Context) {
             }
             AppSettings(
                 activeProfile = j.optString("ActiveProfile", "yt_phone"),
+                linkActionMode = if (j.optString("LinkActionMode", "auto") == "prompt") "prompt" else "auto",
+                subfolderTemplate = j.optString("SubfolderTemplate", "{channel}"),
+                filenameTemplate = j.optString("FilenameTemplate", "{date} - {title}").ifBlank { "{date} - {title}" },
+                cleanTitle = j.optBoolean("CleanTitle", true),
                 fragments = j.optInt("Fragments", 4).coerceIn(1, 16),
                 maxParallel = j.optInt("MaxParallel", 2).coerceIn(1, 6),
                 outDirName = j.optString("OutDirName", "Kachaem"),
@@ -105,6 +109,10 @@ class SettingsRepository(private val context: Context) {
         }
         val j = JSONObject().apply {
             put("ActiveProfile", s.activeProfile)
+            put("LinkActionMode", s.linkActionMode)
+            put("SubfolderTemplate", s.subfolderTemplate)
+            put("FilenameTemplate", s.filenameTemplate)
+            put("CleanTitle", s.cleanTitle)
             put("Fragments", s.fragments)
             put("MaxParallel", s.maxParallel)
             put("OutDirName", s.outDirName)
@@ -169,6 +177,12 @@ class SettingsRepository(private val context: Context) {
                         kind = runCatching { TaskKind.valueOf(j.optString("kind", "VIDEO")) }.getOrDefault(TaskKind.VIDEO),
                         source = j.getString("source"),
                         title = j.optString("title", j.getString("source")),
+                        thumbnailUrl = j.optString("thumbnailUrl", ""),
+                        channel = j.optString("channel", ""),
+                        uploader = j.optString("uploader", ""),
+                        uploadDate = j.optString("uploadDate", ""),
+                        videoId = j.optString("videoId", ""),
+                        playlistTitle = j.optString("playlistTitle", ""),
                         profileId = j.optString("profileId", "yt_phone"),
                         container = j.optString("container", "mp4"),
                         videoMode = j.optString("videoMode", VideoMode.COPY_ALL.id),
@@ -201,6 +215,12 @@ class SettingsRepository(private val context: Context) {
                 put("kind", t.kind.name)
                 put("source", t.source)
                 put("title", t.title)
+                put("thumbnailUrl", t.thumbnailUrl)
+                put("channel", t.channel)
+                put("uploader", t.uploader)
+                put("uploadDate", t.uploadDate)
+                put("videoId", t.videoId)
+                put("playlistTitle", t.playlistTitle)
                 put("profileId", t.profileId)
                 put("container", t.container)
                 put("videoMode", t.videoMode)
