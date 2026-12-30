@@ -65,6 +65,8 @@ class SettingsRepository(private val context: Context) {
                 embedThumbnail = j.optBoolean("EmbedThumbnail", false),
                 sponsorBlockMode = j.optString("SponsorBlockMode", "off"),
                 customArgs = j.optString("CustomArgs", ""),
+                preferredClient = j.optString("PreferredClient", ""),
+                autoUpdateYtDlp = j.optBoolean("AutoUpdateYtDlp", true),
                 updateUrl = j.optString("UpdateUrl", "https://github.com/eliazmob-netizen/Kachaem/releases/latest/download/update.json"),
                 customProfiles = customList
             )
@@ -119,6 +121,8 @@ class SettingsRepository(private val context: Context) {
             put("EmbedThumbnail", s.embedThumbnail)
             put("SponsorBlockMode", s.sponsorBlockMode)
             put("CustomArgs", s.customArgs)
+            put("PreferredClient", s.preferredClient)
+            put("AutoUpdateYtDlp", s.autoUpdateYtDlp)
             put("UpdateUrl", s.updateUrl)
             put("CustomProfiles", cpArr)
         }

@@ -653,7 +653,7 @@ export function App() {
                   </span>
                 </div>
                 <p className="text-sm text-slate-600 leading-relaxed max-w-3xl">
-                  Проект лежит в папке <span className="font-mono text-slate-800">android/</span>, а сценарий сборки — в <span className="font-mono text-slate-800">.github/workflows/build-android-apk.yml</span>. После синхронизации GitHub Actions автоматически собирает готовый <span className="font-mono text-slate-800">kachaem-android-v1.6.apk</span> (со встроенным ядром Mihomo) вместе с <span className="font-mono text-slate-800">update.json</span> для автообновления поверх предыдущей версии в GitHub Releases.
+                  Проект лежит в папке <span className="font-mono text-slate-800">android/</span>, а сценарий сборки — в <span className="font-mono text-slate-800">.github/workflows/build-android-apk.yml</span>. После синхронизации GitHub Actions автоматически собирает готовый <span className="font-mono text-slate-800">kachaem-android-v1.7.apk</span> (со встроенным ядром Mihomo) вместе с <span className="font-mono text-slate-800">update.json</span> для автообновления поверх предыдущей версии в GitHub Releases.
                 </p>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
@@ -705,7 +705,7 @@ export function App() {
                     <div className="text-xs text-slate-400 font-mono">03</div>
                     <div className="font-semibold text-slate-900">Скачайте APK</div>
                     <p className="text-slate-600 leading-relaxed">
-                      Откройте раздел Releases (или прямую ссылку в Summary последнего запуска Actions) и скачайте готовый файл <span className="font-mono text-slate-800">kachaem-android-v1.6.apk</span>. Дальше приложение обновляется само поверх старой версии.
+                      Откройте раздел Releases (или прямую ссылку в Summary последнего запуска Actions) и скачайте готовый файл <span className="font-mono text-slate-800">kachaem-android-v1.7.apk</span>. Дальше приложение обновляется само поверх старой версии.
                     </p>
                   </div>
                 </div>

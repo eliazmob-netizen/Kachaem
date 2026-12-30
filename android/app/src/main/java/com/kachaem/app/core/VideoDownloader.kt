@@ -18,12 +18,25 @@ import java.io.File
 data class ProbeResult(
     val title: String,
     val streams: List<StreamOption>,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val usedClient: String = ""
 )
 
 object VideoDownloader {
+    val YOUTUBE_CLIENTS = listOf(
+        "android_vr",
+        "tv",
+        "ios",
+        "mweb",
+        "web_safari",
+        ""
+    )
+
     @Volatile
     private var initialized = false
+
+    @Volatile
+    private var autoUpdatedThisSession = false
 
     val isReady: Boolean
         get() = initialized
@@ -42,21 +55,40 @@ object VideoDownloader {
         }
     }
 
-    suspend fun updateEngine(context: Context): Result<String> = withContext(Dispatchers.IO) {
+    fun getVersion(context: Context): String {
+        return runCatching {
+            if (!ensureInit(context)) "не инициализирован"
+            else YoutubeDL.getInstance().version(context.applicationContext) ?: "неизвестно"
+        }.getOrDefault("неизвестно")
+    }
+
+    suspend fun updateEngine(context: Context, preferNightly: Boolean = true): Result<String> = withContext(Dispatchers.IO) {
         try {
             if (!ensureInit(context)) {
                 return@withContext Result.failure(IllegalStateException("Движок не инициализирован"))
             }
-            val status = YoutubeDL.getInstance().updateYoutubeDL(
-                context.applicationContext,
-                YoutubeDL.UpdateChannel.STABLE
-            )
-            val msg = when (status) {
-                YoutubeDL.UpdateStatus.DONE -> "yt-dlp успешно обновлён"
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Уже установлена последняя версия yt-dlp"
-                else -> "Обновление завершено: $status"
+            val channels = if (preferNightly) {
+                listOf(YoutubeDL.UpdateChannel.NIGHTLY, YoutubeDL.UpdateChannel.STABLE)
+            } else {
+                listOf(YoutubeDL.UpdateChannel.STABLE, YoutubeDL.UpdateChannel.NIGHTLY)
             }
-            Result.success(msg)
+            var lastEx: Exception? = null
+            for (ch in channels) {
+                try {
+                    val status = YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext, ch)
+                    autoUpdatedThisSession = true
+                    val ver = getVersion(context)
+                    val msg = when (status) {
+                        YoutubeDL.UpdateStatus.DONE -> "yt-dlp обновлён до $ver (${ch.name})"
+                        YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Уже актуальный yt-dlp: $ver (${ch.name})"
+                        else -> "Обновление завершено ($ver): $status"
+                    }
+                    return@withContext Result.success(msg)
+                } catch (e: Exception) {
+                    lastEx = e
+                }
+            }
+            Result.failure(lastEx ?: IllegalStateException("Не удалось обновить yt-dlp"))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -65,35 +97,53 @@ object VideoDownloader {
     fun friendlyError(raw: String): String {
         val text = raw.trim()
         if (text.isBlank()) return "Неизвестная ошибка загрузки."
+        if (text.contains("HTTP Error 403", ignoreCase = true) || text.contains("Forbidden", ignoreCase = true)) {
+            return "YouTube отклонил загрузку (403 Forbidden). Откройте «Проверка» → «Автодиагностика (Агент)» — обновит yt-dlp и подберёт рабочий клиент (android_vr / tv / ios)."
+        }
         if (text.contains("No address associated with hostname", ignoreCase = true) || text.contains("Errno 7", ignoreCase = true)) {
-            return "Не удаётся найти адрес сервера (DNS / Errno 7). Включите подписку Mihomo в «Настройках» или системный VPN — на мобильном интернете YouTube может быть недоступен напрямую."
+            return "Не удаётся найти адрес сервера (DNS / Errno 7). Включите системный VPN или рабочую подписку Mihomo."
         }
         if (text.contains("Connection refused", ignoreCase = true) || text.contains("Errno 111", ignoreCase = true)) {
-            return "Соединение отклонено (Errno 111). Проверьте, запущен ли Mihomo / локальный прокси, или отключите прокси в «Настройках»."
+            return "Соединение отклонено (Errno 111). Проверьте, запущен ли Mihomo / прокси, или отключите прокси."
         }
         if (text.contains("Name or service not known", ignoreCase = true) || text.contains("Temporary failure in name resolution", ignoreCase = true)) {
             return "Ошибка DNS. Проверьте интернет, VPN или подписку Mihomo."
         }
         if (text.contains("timed out", ignoreCase = true)) {
-            return "Истекло время ожидания ответа. Повторите попытку или переключите сервер Mihomo/VPN."
+            return "Истекло время ожидания ответа. Повторите попытку или переключите сервер VPN/Mihomo."
         }
         if (text.contains("Sign in to confirm", ignoreCase = true) || text.contains("not a bot", ignoreCase = true)) {
-            return "YouTube требует смену IP. Перезапустите Mihomo (подберётся другой сервер) или обновите yt-dlp в «Проверке»."
+            return "YouTube заблокировал этот IP (проверка «не бот»). Смените локацию VPN/сервер Mihomo и запустите «Автодиагностика»."
         }
         if (text.contains("Failed to extract any player response", ignoreCase = true)) {
-            return "Не удалось получить данные видео. Проверьте Mihomo/VPN и нажмите «Обновить yt-dlp» в разделе «Проверка»."
+            return "Не удалось получить данные видео. Нажмите «Обновить yt-dlp» или запустите «Автодиагностика»."
         }
         if (text.contains("UNEXPECTED_EOF_WHILE_READING", ignoreCase = true) || text.contains("SSLError", ignoreCase = true) || text.contains("TLS", ignoreCase = true)) {
-            return "Соединение оборвано при TLS/SSL (блокировка провайдера или нерабочий узел). Включите Mihomo или системный VPN и нажмите «Другой сервер»."
+            return "Соединение оборвано при TLS/SSL (блокировка провайдера или нерабочий узел). Включите системный VPN или рабочую подписку Mihomo."
         }
         if (text.contains("Video unavailable", ignoreCase = true) || text.contains("Private video", ignoreCase = true)) {
             return "Видео недоступно, удалено или имеет ограниченный доступ."
         }
         val errLine = text.lineSequence().firstOrNull { it.trim().startsWith("ERROR:") }
-        return (errLine ?: text.lineSequence().lastOrNull { it.isNotBlank() } ?: text).take(260)
+        return (errLine ?: text.lineSequence().lastOrNull { it.isNotBlank() } ?: text).take(280)
     }
 
-    private fun isFailoverEligibleError(raw: String): Boolean {
+    fun isClientFallbackEligible(raw: String): Boolean {
+        val text = raw.lowercase()
+        return listOf(
+            "http error 403",
+            "forbidden",
+            "sign in to confirm",
+            "not a bot",
+            "failed to extract any player response",
+            "requested format is not available",
+            "unable to download video data",
+            "po token",
+            "sabr"
+        ).any { text.contains(it) }
+    }
+
+    private fun isNetworkFailoverEligible(raw: String): Boolean {
         val text = raw.lowercase()
         if (text.contains("video unavailable") || text.contains("private video") || text.contains("members-only")) {
             return false
@@ -110,13 +160,6 @@ object VideoDownloader {
             "name or service not known",
             "timed out",
             "timeout",
-            "failed to extract any player response",
-            "sign in to confirm",
-            "not a bot",
-            "http error 403",
-            "http error 429",
-            "http error 502",
-            "http error 503",
             "ssl",
             "eof",
             "proxy",
@@ -124,20 +167,48 @@ object VideoDownloader {
             "unable to download webpage",
             "transporterror",
             "incomplete read",
-            "requested format is not available"
+            "http error 429",
+            "http error 502",
+            "http error 503",
+            "sign in to confirm",
+            "not a bot"
         ).any { text.contains(it) }
     }
 
-    private fun applyNetworkFlags(req: YoutubeDLRequest, settings: AppSettings, fastFailover: Boolean = false) {
+    fun isYouTubeUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("youtube.com") || u.contains("youtu.be")
+    }
+
+    fun buildOrderedClients(preferredClient: String): List<String> {
+        val pref = preferredClient.trim()
+        return if (pref.isNotEmpty() && YOUTUBE_CLIENTS.contains(pref)) {
+            listOf(pref) + YOUTUBE_CLIENTS.filterNot { it == pref }
+        } else {
+            YOUTUBE_CLIENTS
+        }
+    }
+
+    private fun applyNetworkAndClientFlags(
+        req: YoutubeDLRequest,
+        settings: AppSettings,
+        url: String,
+        client: String,
+        fastFailover: Boolean = false
+    ) {
         req.addOption("--force-ipv4")
         req.addOption("--geo-bypass")
         req.addOption("--socket-timeout", if (fastFailover) "12" else "20")
         req.addOption("--retries", if (fastFailover) "1" else "2")
         req.addOption("--extractor-retries", if (fastFailover) "0" else "1")
+        req.addOption("--fragment-retries", "3")
         // Omit --proxy completely when blank/null; passing an empty string breaks argv in yt-dlp.
         val proxy = MihomoManager.activeProxyUrl(settings)
         if (!proxy.isNullOrBlank()) {
             req.addOption("--proxy", proxy)
+        }
+        if (isYouTubeUrl(url) && client.isNotBlank()) {
+            req.addOption("--extractor-args", "youtube:player_client=$client")
         }
     }
 
@@ -155,89 +226,103 @@ object VideoDownloader {
         context: Context,
         url: String,
         settings: AppSettings,
-        onStatus: ((String) -> Unit)? = null
+        onStatus: ((String) -> Unit)? = null,
+        onClientLearned: ((String) -> Unit)? = null
     ): ProbeResult = withContext(Dispatchers.IO) {
         if (!ensureInit(context)) {
             return@withContext ProbeResult(url, emptyList(), "Движок yt-dlp/ffmpeg не инициализирован")
         }
 
+        val isYt = isYouTubeUrl(url)
+        val clients = if (isYt) buildOrderedClients(settings.preferredClient) else listOf("")
         val canCycleMihomo = settings.proxyMode == "mihomo_sub" && MihomoManager.activeProxyUrl(settings) != null
-        val maxAttempts = if (canCycleMihomo) MihomoManager.maxFailoverAttempts() else 1
+        val maxNodeAttempts = if (canCycleMihomo) MihomoManager.maxFailoverAttempts() else 1
         var lastErrorRaw = ""
-        var triedCount = 0
+        var triedNodes = 0
+        var didAutoUpdate = false
 
-        for (attempt in 1..maxAttempts) {
-            triedCount = attempt
-            if (canCycleMihomo) {
-                val st = MihomoManager.state.value
-                val nodeShort = st.activeNode.take(28)
-                onStatus?.invoke("Проверка потоков ($attempt/$maxAttempts): $nodeShort")
-            }
+        nodeLoop@ for (nodeAttempt in 1..maxNodeAttempts) {
+            triedNodes = nodeAttempt
+            for ((clientIdx, client) in clients.withIndex()) {
+                val clientLabel = client.ifBlank { "auto" }
+                if (onStatus != null) {
+                    val nodePart = if (canCycleMihomo) " · серв. $nodeAttempt/$maxNodeAttempts (${MihomoManager.state.value.activeNode.take(18)})" else ""
+                    onStatus("Поиск потоков [$clientLabel]$nodePart")
+                }
 
-            val req = YoutubeDLRequest(url).apply {
-                addOption("--dump-single-json")
-                addOption("--no-playlist")
-                applyNetworkFlags(this, settings, fastFailover = canCycleMihomo)
-            }
+                val req = YoutubeDLRequest(url).apply {
+                    addOption("--dump-single-json")
+                    addOption("--no-playlist")
+                    applyNetworkAndClientFlags(this, settings, url, client, fastFailover = canCycleMihomo || clients.size > 1)
+                }
 
-            val resp = try {
-                YoutubeDL.getInstance().execute(req)
-            } catch (e: Exception) {
-                lastErrorRaw = e.message ?: "Ошибка чтения потоков"
-                if (canCycleMihomo && attempt < maxAttempts && isFailoverEligibleError(lastErrorRaw)) {
-                    val nextNode = MihomoManager.switchToNextNode("поиск рабочего потока")
-                    if (nextNode != null) {
-                        onStatus?.invoke("Смена сервера ($attempt/$maxAttempts) → ${nextNode.take(26)}")
+                val resp = try {
+                    YoutubeDL.getInstance().execute(req)
+                } catch (e: Exception) {
+                    lastErrorRaw = e.message ?: "Ошибка чтения потоков"
+                    // Auto-update yt-dlp once on 403/player_response/bot errors!
+                    if (isYt && settings.autoUpdateYtDlp && !autoUpdatedThisSession && !didAutoUpdate && isClientFallbackEligible(lastErrorRaw)) {
+                        didAutoUpdate = true
+                        onStatus?.invoke("Автообновление yt-dlp для обхода ошибки...")
+                        updateEngine(context, preferNightly = true)
+                    }
+                    if (isYt && clientIdx < clients.lastIndex && isClientFallbackEligible(lastErrorRaw)) {
                         continue
                     }
+                    if (canCycleMihomo && nodeAttempt < maxNodeAttempts && isNetworkFailoverEligible(lastErrorRaw)) {
+                        val nextNode = MihomoManager.switchToNextNode("смена сервера")
+                        if (nextNode != null) {
+                            onStatus?.invoke("Смена сервера ($nodeAttempt/$maxNodeAttempts) → ${nextNode.take(22)}")
+                            continue@nodeLoop
+                        }
+                    }
+                    break@nodeLoop
                 }
-                val prefix = if (canCycleMihomo && triedCount > 1) "Перебрано $triedCount серв. Mihomo. " else ""
-                return@withContext ProbeResult(url, emptyList(), prefix + friendlyError(lastErrorRaw))
-            }
 
-            val json = runCatching { JSONObject(resp.out) }.getOrNull()
-            if (json == null) {
-                lastErrorRaw = resp.err.ifBlank { resp.out }
-                if (canCycleMihomo && attempt < maxAttempts && isFailoverEligibleError(lastErrorRaw)) {
-                    val nextNode = MihomoManager.switchToNextNode("ошибка разбора")
-                    if (nextNode != null) {
-                        onStatus?.invoke("Смена сервера ($attempt/$maxAttempts) → ${nextNode.take(26)}")
+                val json = runCatching { JSONObject(resp.out) }.getOrNull()
+                if (json == null) {
+                    lastErrorRaw = resp.err.ifBlank { resp.out }
+                    if (isYt && clientIdx < clients.lastIndex && isClientFallbackEligible(lastErrorRaw)) {
                         continue
                     }
+                    if (canCycleMihomo && nodeAttempt < maxNodeAttempts && isNetworkFailoverEligible(lastErrorRaw)) {
+                        val nextNode = MihomoManager.switchToNextNode("ошибка разбора")
+                        if (nextNode != null) continue@nodeLoop
+                    }
+                    break@nodeLoop
                 }
-                val prefix = if (canCycleMihomo && triedCount > 1) "Перебрано $triedCount серв. Mihomo. " else ""
-                return@withContext ProbeResult(url, emptyList(), prefix + friendlyError(lastErrorRaw))
-            }
 
-            if (canCycleMihomo) {
-                MihomoManager.markCurrentNodeGood()
-            }
+                if (canCycleMihomo) MihomoManager.markCurrentNodeGood()
+                if (isYt && client.isNotBlank() && client != settings.preferredClient) {
+                    onClientLearned?.invoke(client)
+                }
 
-            val title = json.optString("title", url).ifBlank { url }
-            val formats = json.optJSONArray("formats") ?: return@withContext ProbeResult(title, emptyList())
-            val out = mutableListOf<StreamOption>()
-            for (i in formats.length() - 1 downTo 0) {
-                val f = formats.getJSONObject(i)
-                val id = f.optString("format_id", "")
-                val ext = f.optString("ext", "")
-                val h = f.optInt("height", 0)
-                val fps = f.optInt("fps", 0)
-                val vc = f.optString("vcodec", "none")
-                val ac = f.optString("acodec", "none")
-                val bytes = f.optLong("filesize", f.optLong("filesize_approx", 0L))
-                val mb = bytes / (1024.0 * 1024.0)
-                if (id.isBlank() || (vc == "none" && ac == "none")) continue
-                val res = if (h > 0) "${h}p" else "Аудио"
-                val codecShort = if (h > 0) vc.substringBefore('.').take(6) else ac.substringBefore('.').take(6)
-                val label = "$res${if (fps > 0) " ${fps}fps" else ""} · $ext ($codecShort) · ${if (mb > 0.1) String.format("%.1f МБ", mb) else "—"}"
-                out.add(StreamOption(id, label, res, fps, vc, ac, ext, mb))
-                if (out.size >= 40) break
+                val title = json.optString("title", url).ifBlank { url }
+                val formats = json.optJSONArray("formats") ?: return@withContext ProbeResult(title, emptyList(), usedClient = client)
+                val out = mutableListOf<StreamOption>()
+                for (i in formats.length() - 1 downTo 0) {
+                    val f = formats.getJSONObject(i)
+                    val id = f.optString("format_id", "")
+                    val ext = f.optString("ext", "")
+                    val h = f.optInt("height", 0)
+                    val fps = f.optInt("fps", 0)
+                    val vc = f.optString("vcodec", "none")
+                    val ac = f.optString("acodec", "none")
+                    val bytes = f.optLong("filesize", f.optLong("filesize_approx", 0L))
+                    val mb = bytes / (1024.0 * 1024.0)
+                    if (id.isBlank() || (vc == "none" && ac == "none")) continue
+                    val res = if (h > 0) "${h}p" else "Аудио"
+                    val codecShort = if (h > 0) vc.substringBefore('.').take(6) else ac.substringBefore('.').take(6)
+                    val label = "$res${if (fps > 0) " ${fps}fps" else ""} · $ext ($codecShort) · ${if (mb > 0.1) String.format("%.1f МБ", mb) else "—"}"
+                    out.add(StreamOption(id, label, res, fps, vc, ac, ext, mb))
+                    if (out.size >= 40) break
+                }
+                return@withContext ProbeResult(title, out, usedClient = client)
             }
-            return@withContext ProbeResult(title, out)
         }
 
-        val prefix = if (canCycleMihomo && triedCount > 1) "Перебрано $triedCount серв. Mihomo. " else ""
-        ProbeResult(url, emptyList(), prefix + friendlyError(lastErrorRaw.ifBlank { "Ни один сервер Mihomo не ответил для этого видео." }))
+        val prefix = if (canCycleMihomo && triedNodes > 1) "Перебрано $triedNodes серв. Mihomo. " else ""
+        ProbeResult(url, emptyList(), prefix + friendlyError(lastErrorRaw.ifBlank { "Не удалось прочитать потоки видео." }))
     }
 
     suspend fun download(
@@ -245,7 +330,8 @@ object VideoDownloader {
         task: DownloadTask,
         profile: ProfileItem,
         settings: AppSettings,
-        onProgress: (progress: Int, speedText: String, stage: String) -> Unit
+        onProgress: (progress: Int, speedText: String, stage: String) -> Unit,
+        onClientLearned: ((String) -> Unit)? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val stageDir = File(MediaStorePublisher.getStagingDir(context), task.id)
         try {
@@ -253,169 +339,187 @@ object VideoDownloader {
                 return@withContext Result.failure(IllegalStateException("Движок yt-dlp/ffmpeg не инициализирован"))
             }
 
+            val isYt = isYouTubeUrl(task.source)
+            val clients = if (isYt) buildOrderedClients(settings.preferredClient) else listOf("")
             val canCycleMihomo = settings.proxyMode == "mihomo_sub" && MihomoManager.activeProxyUrl(settings) != null
-            val maxAttempts = if (canCycleMihomo) MihomoManager.maxFailoverAttempts() else 1
+            val maxNodeAttempts = if (canCycleMihomo) MihomoManager.maxFailoverAttempts() else 1
             var lastEx: Exception? = null
+            var didAutoUpdate = false
 
-            for (attempt in 1..maxAttempts) {
-                runCatching { stageDir.deleteRecursively() }
-                stageDir.mkdirs()
-
-                if (canCycleMihomo) {
-                    val nodeShort = MihomoManager.state.value.activeNode.take(26)
-                    onProgress(0, "", "Mihomo ($attempt/$maxAttempts): $nodeShort")
-                }
-
-                val req = YoutubeDLRequest(task.source).apply {
-                    addOption("--no-playlist")
-                    addOption("-N", settings.fragments.toString())
-                    addOption("-o", "${stageDir.absolutePath}/%(title).120s.%(ext)s")
-                    applyNetworkFlags(this, settings, fastFailover = false)
-
-                    if (profile.audioOnly) {
-                        val fmt = when {
-                            task.audioCodec != AudioCodec.AUTO.id -> task.audioCodec
-                            profile.audioFormat.isNotBlank() -> profile.audioFormat
-                            else -> "mp3"
-                        }
-                        addOption("-f", "bestaudio/best")
-                        addOption("-x")
-                        addOption("--audio-format", fmt)
-                        if (task.audioBitrate > 0) {
-                            addOption("--audio-quality", "${task.audioBitrate}K")
-                        } else if (profile.audioBitrate > 0) {
-                            addOption("--audio-quality", "${profile.audioBitrate}K")
-                        }
-                    } else {
-                        if (task.selectedFormatId.isNotBlank()) {
-                            addOption("-f", "${task.selectedFormatId}+bestaudio/${task.selectedFormatId}/best")
-                        } else {
-                            val hFilter = if (profile.targetHeight > 0) "[height<=${profile.targetHeight}]" else ""
-                            val fpsFilter = if (profile.maxFps > 0) "[fps<=${profile.maxFps + 1}]" else ""
-                            if (profile.requireH264) {
-                                addOption(
-                                    "-f",
-                                    "bv*$hFilter$fpsFilter[vcodec^=avc1][dynamic_range!=HDR10]+ba[ext=m4a]/bv*$hFilter$fpsFilter+ba/b$hFilter/best"
-                                )
-                            } else {
-                                addOption("-f", "bv*$hFilter$fpsFilter+ba/b$hFilter/best")
-                            }
-                        }
-
-                        val cont = task.container.ifBlank { profile.container }.lowercase()
-                        if (cont == "mkv" || cont == "mp4") {
-                            addOption("--merge-output-format", cont)
-                        }
-                        if (cont == "mp4") {
-                            addOption("--postprocessor-args", "Merger:-movie_timescale 1000")
-                        }
-
-                        val mode = VideoMode.fromId(task.videoMode)
-                        val aCodec = AudioCodec.fromId(task.audioCodec.ifBlank { profile.audioCodec })
-                        val effAudioBr = if (task.audioBitrate > 0) task.audioBitrate else profile.audioBitrate
-                        val aCodecArg = when (aCodec) {
-                            AudioCodec.AAC -> "-c:a aac -ac 2 -ar 48000"
-                            AudioCodec.AC3 -> "-c:a ac3 -ac 2 -ar 48000"
-                            AudioCodec.MP3 -> "-c:a libmp3lame -ac 2 -ar 44100"
-                            AudioCodec.OPUS -> "-c:a libopus"
-                            AudioCodec.AUTO -> "-c:a copy"
-                        }
-                        val aBrArg = if (aCodec != AudioCodec.AUTO && effAudioBr > 0) " -b:a ${effAudioBr}k" else ""
-
-                        val shouldReencodeVideo = mode == VideoMode.REENCODE_VIDEO || profile.convertPolicy == "always"
-                        when {
-                            shouldReencodeVideo -> {
-                                val preset = profile.cpuPreset.ifBlank { "veryfast" }
-                                val brCap = if (profile.maxBitrateKbps > 0) {
-                                    " -maxrate ${profile.maxBitrateKbps}k -bufsize ${profile.maxBitrateKbps * 2}k"
-                                } else ""
-                                val vArgs = "-c:v libx264 -preset $preset -crf 23 -pix_fmt yuv420p$brCap"
-                                addOption("--postprocessor-args", "ffmpeg:$vArgs $aCodecArg$aBrArg")
-                            }
-                            mode == VideoMode.COPY_VIDEO_REENCODE_AUDIO || aCodec != AudioCodec.AUTO -> {
-                                addOption("--postprocessor-args", "ffmpeg:-c:v copy $aCodecArg$aBrArg")
-                            }
-                        }
-
-                        if (profile.maxFileGb > 0.0 && profile.strictMaxSize) {
-                            val mb = (profile.maxFileGb * 1024).toInt().coerceAtLeast(1)
-                            addOption("--max-filesize", "${mb}M")
-                        }
-                    }
-
-                    if (settings.embedMetadata) addOption("--embed-metadata")
-                    if (settings.embedThumbnail) addOption("--embed-thumbnail")
-                    if (settings.embedSubs && !profile.audioOnly) {
-                        addOption("--write-subs")
-                        addOption("--write-auto-subs")
-                        addOption("--embed-subs")
-                    }
-                    if (settings.sponsorBlockMode == "remove") {
-                        addOption("--sponsorblock-remove", "all")
-                    } else if (settings.sponsorBlockMode == "mark") {
-                        addOption("--sponsorblock-mark", "all")
-                    }
-
-                    val extra = listOf(settings.customArgs, profile.customArgs)
-                        .joinToString(" ") { it.trim() }
-                        .trim()
-                    if (extra.isNotEmpty()) {
-                        splitCustomArgs(extra).forEach { addOption(it) }
-                    }
-                }
-
-                try {
-                    YoutubeDL.getInstance().execute(req, task.id) { progress, etaInSeconds, line ->
-                        val pct = progress.toInt().coerceIn(0, 100)
-                        val spd = Regex("([0-9.]+[KMG]iB/s)").find(line)?.groupValues?.get(1) ?: if (etaInSeconds > 0) "${etaInSeconds}с" else ""
-                        onProgress(pct, spd, if (pct >= 99) "Сборка и сохранение" else "Загрузка видео")
-                    }
-
-                    if (canCycleMihomo) {
-                        MihomoManager.markCurrentNodeGood()
-                    }
-
-                    val produced = stageDir.listFiles()
-                        ?.filter { f ->
-                            f.isFile &&
-                                !f.name.endsWith(".part", true) &&
-                                !f.name.endsWith(".ytdl", true) &&
-                                !f.name.endsWith(".temp", true)
-                        }
-                        ?.sortedByDescending { it.length() }
-                        .orEmpty()
-
-                    if (produced.isEmpty()) {
-                        throw IllegalStateException("Файл не был создан в папке загрузки.")
-                    }
-
-                    var primarySavedPath = ""
-                    for (file in produced) {
-                        val pubPath = MediaStorePublisher.publishToDownloads(context, file, settings.outDirName)
-                        if (primarySavedPath.isEmpty()) primarySavedPath = pubPath
-                    }
+            nodeLoop@ for (nodeAttempt in 1..maxNodeAttempts) {
+                for ((clientIdx, client) in clients.withIndex()) {
                     runCatching { stageDir.deleteRecursively() }
-                    return@withContext Result.success(primarySavedPath)
-                } catch (e: Exception) {
-                    lastEx = e
-                    val msg = e.message.orEmpty()
-                    if (msg.contains("destroyed", ignoreCase = true) || msg.contains("cancel", ignoreCase = true)) {
-                        runCatching { stageDir.deleteRecursively() }
-                        return@withContext Result.failure(e)
+                    stageDir.mkdirs()
+
+                    val clientLabel = client.ifBlank { "auto" }
+                    val nodePart = if (canCycleMihomo) " · ${MihomoManager.state.value.activeNode.take(18)}" else ""
+                    onProgress(0, "", "Попытка [$clientLabel]$nodePart")
+
+                    val req = YoutubeDLRequest(task.source).apply {
+                        addOption("--no-playlist")
+                        addOption("-N", settings.fragments.toString())
+                        addOption("-o", "${stageDir.absolutePath}/%(title).120s.%(ext)s")
+                        applyNetworkAndClientFlags(this, settings, task.source, client, fastFailover = false)
+
+                        if (profile.audioOnly) {
+                            val fmt = when {
+                                task.audioCodec != AudioCodec.AUTO.id -> task.audioCodec
+                                profile.audioFormat.isNotBlank() -> profile.audioFormat
+                                else -> "mp3"
+                            }
+                            addOption("-f", "bestaudio/best")
+                            addOption("-x")
+                            addOption("--audio-format", fmt)
+                            if (task.audioBitrate > 0) {
+                                addOption("--audio-quality", "${task.audioBitrate}K")
+                            } else if (profile.audioBitrate > 0) {
+                                addOption("--audio-quality", "${profile.audioBitrate}K")
+                            }
+                        } else {
+                            if (task.selectedFormatId.isNotBlank() && clientIdx == 0) {
+                                addOption("-f", "${task.selectedFormatId}+bestaudio/${task.selectedFormatId}/best")
+                            } else {
+                                val hFilter = if (profile.targetHeight > 0) "[height<=${profile.targetHeight}]" else ""
+                                val fpsFilter = if (profile.maxFps > 0) "[fps<=${profile.maxFps + 1}]" else ""
+                                if (profile.requireH264) {
+                                    addOption(
+                                        "-f",
+                                        "bv*$hFilter$fpsFilter[vcodec^=avc1][dynamic_range!=HDR10]+ba[ext=m4a]/bv*$hFilter$fpsFilter+ba/b$hFilter/18/best"
+                                    )
+                                } else {
+                                    addOption("-f", "bv*$hFilter$fpsFilter+ba/b$hFilter/18/best")
+                                }
+                            }
+
+                            val cont = task.container.ifBlank { profile.container }.lowercase()
+                            if (cont == "mkv" || cont == "mp4") {
+                                addOption("--merge-output-format", cont)
+                            }
+                            if (cont == "mp4") {
+                                addOption("--postprocessor-args", "Merger:-movie_timescale 1000")
+                            }
+
+                            val mode = VideoMode.fromId(task.videoMode)
+                            val aCodec = AudioCodec.fromId(task.audioCodec.ifBlank { profile.audioCodec })
+                            val effAudioBr = if (task.audioBitrate > 0) task.audioBitrate else profile.audioBitrate
+                            val aCodecArg = when (aCodec) {
+                                AudioCodec.AAC -> "-c:a aac -ac 2 -ar 48000"
+                                AudioCodec.AC3 -> "-c:a ac3 -ac 2 -ar 48000"
+                                AudioCodec.MP3 -> "-c:a libmp3lame -ac 2 -ar 44100"
+                                AudioCodec.OPUS -> "-c:a libopus"
+                                AudioCodec.AUTO -> "-c:a copy"
+                            }
+                            val aBrArg = if (aCodec != AudioCodec.AUTO && effAudioBr > 0) " -b:a ${effAudioBr}k" else ""
+
+                            val shouldReencodeVideo = mode == VideoMode.REENCODE_VIDEO || profile.convertPolicy == "always"
+                            when {
+                                shouldReencodeVideo -> {
+                                    val preset = profile.cpuPreset.ifBlank { "veryfast" }
+                                    val brCap = if (profile.maxBitrateKbps > 0) {
+                                        " -maxrate ${profile.maxBitrateKbps}k -bufsize ${profile.maxBitrateKbps * 2}k"
+                                    } else ""
+                                    val vArgs = "-c:v libx264 -preset $preset -crf 23 -pix_fmt yuv420p$brCap"
+                                    addOption("--postprocessor-args", "ffmpeg:$vArgs $aCodecArg$aBrArg")
+                                }
+                                mode == VideoMode.COPY_VIDEO_REENCODE_AUDIO || aCodec != AudioCodec.AUTO -> {
+                                    addOption("--postprocessor-args", "ffmpeg:-c:v copy $aCodecArg$aBrArg")
+                                }
+                            }
+
+                            if (profile.maxFileGb > 0.0 && profile.strictMaxSize) {
+                                val mb = (profile.maxFileGb * 1024).toInt().coerceAtLeast(1)
+                                addOption("--max-filesize", "${mb}M")
+                            }
+                        }
+
+                        if (settings.embedMetadata) addOption("--embed-metadata")
+                        if (settings.embedThumbnail) addOption("--embed-thumbnail")
+                        if (settings.embedSubs && !profile.audioOnly) {
+                            addOption("--write-subs")
+                            addOption("--write-auto-subs")
+                            addOption("--embed-subs")
+                        }
+                        if (settings.sponsorBlockMode == "remove") {
+                            addOption("--sponsorblock-remove", "all")
+                        } else if (settings.sponsorBlockMode == "mark") {
+                            addOption("--sponsorblock-mark", "all")
+                        }
+
+                        val extra = listOf(settings.customArgs, profile.customArgs)
+                            .joinToString(" ") { it.trim() }
+                            .trim()
+                        if (extra.isNotEmpty()) {
+                            splitCustomArgs(extra).forEach { addOption(it) }
+                        }
                     }
-                    if (canCycleMihomo && attempt < maxAttempts && isFailoverEligibleError(msg)) {
-                        val nextNode = MihomoManager.switchToNextNode("повтор загрузки")
-                        if (nextNode != null) {
-                            onProgress(0, "", "Смена сервера → ${nextNode.take(26)}")
+
+                    try {
+                        YoutubeDL.getInstance().execute(req, task.id) { progress, etaInSeconds, line ->
+                            val pct = progress.toInt().coerceIn(0, 100)
+                            val spd = Regex("([0-9.]+[KMG]iB/s)").find(line)?.groupValues?.get(1) ?: if (etaInSeconds > 0) "${etaInSeconds}с" else ""
+                            onProgress(pct, spd, if (pct >= 99) "Сборка и сохранение" else "Загрузка [$clientLabel]")
+                        }
+
+                        if (canCycleMihomo) MihomoManager.markCurrentNodeGood()
+                        if (isYt && client.isNotBlank() && client != settings.preferredClient) {
+                            onClientLearned?.invoke(client)
+                        }
+
+                        val produced = stageDir.listFiles()
+                            ?.filter { f ->
+                                f.isFile &&
+                                    !f.name.endsWith(".part", true) &&
+                                    !f.name.endsWith(".ytdl", true) &&
+                                    !f.name.endsWith(".temp", true)
+                            }
+                            ?.sortedByDescending { it.length() }
+                            .orEmpty()
+
+                        if (produced.isEmpty()) {
+                            throw IllegalStateException("Файл не был создан в папке загрузки.")
+                        }
+
+                        var primarySavedPath = ""
+                        for (file in produced) {
+                            val pubPath = MediaStorePublisher.publishToDownloads(context, file, settings.outDirName)
+                            if (primarySavedPath.isEmpty()) primarySavedPath = pubPath
+                        }
+                        runCatching { stageDir.deleteRecursively() }
+                        return@withContext Result.success(primarySavedPath)
+                    } catch (e: Exception) {
+                        lastEx = e
+                        val msg = e.message.orEmpty()
+                        if (msg.contains("destroyed", ignoreCase = true) || msg.contains("cancel", ignoreCase = true)) {
+                            runCatching { stageDir.deleteRecursively() }
+                            return@withContext Result.failure(e)
+                        }
+                        // Automatically update yt-dlp once on 403/player_response/bot errors
+                        if (isYt && settings.autoUpdateYtDlp && !autoUpdatedThisSession && !didAutoUpdate && isClientFallbackEligible(msg)) {
+                            didAutoUpdate = true
+                            onProgress(0, "", "Автообновление yt-dlp (исправление 403)...")
+                            updateEngine(context, preferNightly = true)
+                        }
+                        // Retry with next YouTube player_client strategy (works BOTH with VPN and with Mihomo!)
+                        if (isYt && clientIdx < clients.lastIndex && isClientFallbackEligible(msg)) {
+                            val nextLabel = clients[clientIdx + 1].ifBlank { "auto" }
+                            onProgress(0, "", "Обход 403 → пробую [$nextLabel]")
                             continue
                         }
+                        // Retry with next Mihomo server if network/bot/SSL issue
+                        if (canCycleMihomo && nodeAttempt < maxNodeAttempts && isNetworkFailoverEligible(msg)) {
+                            val nextNode = MihomoManager.switchToNextNode("повтор загрузки")
+                            if (nextNode != null) {
+                                onProgress(0, "", "Смена сервера → ${nextNode.take(22)}")
+                                continue@nodeLoop
+                            }
+                        }
+                        break@nodeLoop
                     }
-                    break
                 }
             }
 
             runCatching { stageDir.deleteRecursively() }
-            Result.failure(lastEx ?: IllegalStateException("Не удалось скачать видео через доступные серверы Mihomo."))
+            Result.failure(lastEx ?: IllegalStateException("Не удалось скачать видео всеми стратегиями."))
         } catch (e: Exception) {
             runCatching { stageDir.deleteRecursively() }
             Result.failure(e)

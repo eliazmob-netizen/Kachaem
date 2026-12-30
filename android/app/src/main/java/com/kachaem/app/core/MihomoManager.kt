@@ -62,6 +62,7 @@ object MihomoManager {
         val workingCount: Int = 0,
         val statusText: String = "Остановлен",
         val lastError: String = "",
+        val lastSubSummary: String = "",
         val autoManaged: Boolean = false
     )
 
@@ -210,24 +211,33 @@ object MihomoManager {
         throw IllegalStateException("Слишком много перенаправлений подписки")
     }
 
-    private fun buildConfigYaml(rawSubYaml: String): String {
+    private fun countYamlProxyEntries(block: String): Int {
+        if (block.isBlank()) return 0
+        return Regex("(?m)^\\s*-\\s*").findAll(block).count()
+    }
+
+    private fun buildConfigYaml(rawSubYaml: String): Pair<String, String> {
         val trimmed = rawSubYaml.trim()
         val proxiesBlock = extractYamlTopSection(trimmed, "proxies")
         val providersBlock = extractYamlTopSection(trimmed, "proxy-providers")
-        if (proxiesBlock.isBlank() && providersBlock.isBlank()) {
+        val proxyCount = countYamlProxyEntries(proxiesBlock)
+        val hasProviders = providersBlock.isNotBlank() && providersBlock.contains("url:")
+        val summary = "Размер YAML: ${trimmed.length} байт, proxies: $proxyCount, proxy-providers: ${if (hasProviders) "да" else "нет"}"
+
+        if (proxyCount == 0 && !hasProviders) {
             val looksLikeUriList = trimmed.startsWith("vless://") ||
                 trimmed.startsWith("vmess://") ||
                 trimmed.startsWith("trojan://") ||
                 trimmed.startsWith("ss://")
             val looksBase64 = !trimmed.contains(":") && trimmed.length > 40
             val hint = when {
-                looksLikeUriList -> "Подписка отдала список ссылок (vless/vmess/trojan), а не Clash/Mihomo YAML. Используйте ссылку подписки с ?format=clash или User-Agent Clash."
+                looksLikeUriList -> "Подписка отдала список ссылок (vless/vmess/trojan), а не Clash/Mihomo YAML. Используйте ссылку подписки с ?format=clash."
                 looksBase64 -> "Подписка вернула Base64 вместо Clash/Mihomo YAML. Нужна ссылка формата Clash Meta / Mihomo."
-                else -> "В подписке нет блока proxies: или proxy-providers: (нужен формат Clash/Mihomo YAML)."
+                else -> "В подписке найдено 0 реальных серверов ($summary). Проверьте ссылку подписки."
             }
             throw IllegalStateException(hint)
         }
-        return buildString {
+        val cfg = buildString {
             appendLine("mixed-port: $DEFAULT_MIHOMO_PORT")
             appendLine("bind-address: 127.0.0.1")
             appendLine("allow-lan: false")
@@ -259,11 +269,11 @@ object MihomoManager {
             appendLine("    - 77.88.8.8")
             appendLine("    - 8.8.8.8")
             appendLine()
-            if (proxiesBlock.isNotBlank()) {
+            if (proxyCount > 0) {
                 appendLine(proxiesBlock)
                 appendLine()
             }
-            if (providersBlock.isNotBlank()) {
+            if (hasProviders) {
                 appendLine(providersBlock)
                 appendLine()
             }
@@ -275,6 +285,7 @@ object MihomoManager {
             appendLine("rules:")
             appendLine("  - MATCH,$GROUP_NAME")
         }
+        return cfg to summary
     }
 
     private fun apiRequest(method: String, path: String, jsonBody: String? = null, timeoutMs: Int = 4500): String? {
@@ -306,15 +317,36 @@ object MihomoManager {
         runCatching { apiRequest("DELETE", "/connections", timeoutMs = 1500) }
     }
 
+    private fun refreshProviders() {
+        val raw = apiRequest("GET", "/providers/proxies", timeoutMs = 4000) ?: return
+        val names = runCatching {
+            val provObj = JSONObject(raw).optJSONObject("providers") ?: return@runCatching emptyList()
+            buildList {
+                val keys = provObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (!k.equals("default", true) && !k.equals(GROUP_NAME, true)) {
+                        add(k)
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+        for (name in names) {
+            val enc = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+            apiRequest("PUT", "/providers/proxies/$enc", timeoutMs = 8000)
+        }
+    }
+
     private fun refreshNodesList(): List<String> {
         val raw = apiRequest("GET", "/proxies/$GROUP_NAME", timeoutMs = 4000) ?: return candidateNodes
+        val pseudoNodes = setOf("DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "GLOBAL", GROUP_NAME.uppercase())
         val all = runCatching {
             val j = JSONObject(raw)
             val arr: JSONArray = j.optJSONArray("all") ?: JSONArray()
             buildList {
                 for (i in 0 until arr.length()) {
                     val name = arr.optString(i, "").trim()
-                    if (name.isNotBlank() && !name.equals("DIRECT", true) && !name.equals("REJECT", true) && name != GROUP_NAME) {
+                    if (name.isNotBlank() && !pseudoNodes.contains(name.uppercase())) {
                         add(name)
                     }
                 }
@@ -329,6 +361,8 @@ object MihomoManager {
                 filtered
             }
             candidateNodes = ordered
+        } else {
+            candidateNodes = emptyList()
         }
         return candidateNodes
     }
@@ -545,7 +579,7 @@ object MihomoManager {
         }
 
         return try {
-            val cfgYaml = buildConfigYaml(rawSub)
+            val (cfgYaml, subSummary) = buildConfigYaml(rawSub)
             cfgFile.writeText(cfgYaml, Charsets.UTF_8)
 
             stopProcessLocked()
@@ -570,23 +604,41 @@ object MihomoManager {
             if (proxyOpen) {
                 var nodes = emptyList<String>()
                 if (apiOpen) {
-                    repeat(5) {
+                    // Force HTTP/file proxy-providers to fetch immediately if present
+                    if (subSummary.contains("proxy-providers: да")) {
+                        refreshProviders()
+                    }
+                    repeat(16) {
                         nodes = refreshNodesList()
                         if (nodes.isNotEmpty()) return@repeat
-                        Thread.sleep(200)
+                        Thread.sleep(600)
                     }
                 }
+                if (nodes.isEmpty()) {
+                    stopProcessLocked()
+                    val err = "Подписка загружена ($subSummary), но Mihomo не нашёл ни одного реального сервера (только заглушка COMPATIBLE). Проверьте «Лог Mihomo» или используйте системный VPN."
+                    _state.value = MihomoState(
+                        running = false,
+                        reachable = false,
+                        embeddedAvailable = true,
+                        statusText = err,
+                        lastError = err,
+                        lastSubSummary = subSummary
+                    )
+                    return false
+                }
                 currentNodeIdx = 0
-                val initial = nodes.firstOrNull() ?: "YT_ACTIVE"
+                val initial = nodes.first()
                 _state.value = MihomoState(
                     running = true,
                     reachable = true,
                     embeddedAvailable = true,
                     activeNode = initial,
-                    nodeIndex = if (nodes.isNotEmpty()) 1 else 0,
+                    nodeIndex = 1,
                     nodeCount = nodes.size,
                     statusText = "Mihomo ВКЛ (${nodes.size} серв., cookies выкл.)",
                     lastError = "",
+                    lastSubSummary = subSummary,
                     autoManaged = autoManaged
                 )
                 true
@@ -601,7 +653,8 @@ object MihomoManager {
                     reachable = false,
                     embeddedAvailable = true,
                     statusText = err,
-                    lastError = err
+                    lastError = err,
+                    lastSubSummary = subSummary
                 )
                 false
             }

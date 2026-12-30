@@ -218,6 +218,12 @@ class DownloadForegroundService : Service() {
                             )
                         }
                         updateNotification()
+                    },
+                    onClientLearned = { learned ->
+                        val latest = repo.loadSettings()
+                        if (latest.preferredClient != learned) {
+                            repo.saveSettings(latest.copy(preferredClient = learned))
+                        }
                     }
                 )
             }

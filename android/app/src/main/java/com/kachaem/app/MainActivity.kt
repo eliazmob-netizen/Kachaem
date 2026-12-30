@@ -21,10 +21,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import com.kachaem.app.core.AppUpdateInfo
 import com.kachaem.app.core.AppUpdater
+import com.kachaem.app.core.DoctorReport
 import com.kachaem.app.core.HardwareInspector
 import com.kachaem.app.core.MediaStorePublisher
 import com.kachaem.app.core.MihomoManager
 import com.kachaem.app.core.SelfCheckManager
+import com.kachaem.app.core.SmartDoctor
 import com.kachaem.app.core.TorrentEngine
 import com.kachaem.app.core.VideoDownloader
 import com.kachaem.app.data.AppSettings
@@ -100,7 +102,11 @@ class MainActivity : ComponentActivity() {
                 }
                 var engineUpdateStatus by remember { mutableStateOf("") }
                 var isUpdatingEngine by remember { mutableStateOf(false) }
+                var ytDlpVersion by remember { mutableStateOf(VideoDownloader.getVersion(this)) }
                 var systemVpnActive by remember { mutableStateOf(MihomoManager.isSystemVpnActive(this)) }
+                var doctorReport by remember { mutableStateOf<DoctorReport?>(null) }
+                var doctorRunning by remember { mutableStateOf(false) }
+                var doctorProgress by remember { mutableStateOf("") }
 
                 // Background-safe app self-updater state (survives minimization & rotation)
                 var availableAppUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
@@ -182,6 +188,33 @@ class MainActivity : ComponentActivity() {
                     refreshDiagnostics(next)
                 }
 
+                fun runSmartDoctor() {
+                    if (doctorRunning) return
+                    doctorRunning = true
+                    doctorProgress = "Запуск агента автодиагностики..."
+                    lifecycleScope.launch {
+                        try {
+                            val report = SmartDoctor.runFullDiagnosis(
+                                context = this@MainActivity,
+                                settings = settings,
+                                tasks = tasks,
+                                autoUpdateEngine = true,
+                                onProgress = { msg ->
+                                    runOnUiThread { doctorProgress = msg }
+                                }
+                            )
+                            doctorReport = report
+                            settings = repo.loadSettings()
+                            ytDlpVersion = VideoDownloader.getVersion(this@MainActivity)
+                            refreshDiagnostics(settings)
+                        } catch (e: Exception) {
+                            doctorProgress = "Ошибка диагностики: ${e.message ?: "неизвестно"}"
+                        } finally {
+                            doctorRunning = false
+                        }
+                    }
+                }
+
                 MainScreen(
                     settings = settings,
                     profiles = profiles,
@@ -192,6 +225,11 @@ class MainActivity : ComponentActivity() {
                     systemVpnActive = systemVpnActive,
                     engineUpdateStatus = engineUpdateStatus,
                     isUpdatingEngine = isUpdatingEngine,
+                    ytDlpVersion = ytDlpVersion,
+                    doctorReport = doctorReport,
+                    doctorRunning = doctorRunning,
+                    doctorProgress = doctorProgress,
+                    onRunDoctor = { runSmartDoctor() },
                     availableAppUpdate = availableAppUpdate,
                     appUpdateStatus = effectiveUpdateStatus,
                     appUpdateProgress = effectiveUpdateProgress,
@@ -305,6 +343,7 @@ class MainActivity : ComponentActivity() {
                             lifecycleScope.launch {
                                 val res = VideoDownloader.updateEngine(this@MainActivity)
                                 engineUpdateStatus = res.getOrElse { "Ошибка обновления: ${it.message ?: "неизвестно"}" }
+                                ytDlpVersion = VideoDownloader.getVersion(this@MainActivity)
                                 isUpdatingEngine = false
                                 refreshDiagnostics()
                             }
@@ -528,7 +567,15 @@ class MainActivity : ComponentActivity() {
                         context = this@MainActivity,
                         url = source,
                         settings = settings,
-                        onStatus = updateStatus
+                        onStatus = updateStatus,
+                        onClientLearned = { learned ->
+                            runOnUiThread {
+                                val cur = repo.loadSettings()
+                                if (cur.preferredClient != learned) {
+                                    repo.saveSettings(cur.copy(preferredClient = learned))
+                                }
+                            }
+                        }
                     )
                     pendingShare.value = IncomingPayload(
                         source = source,

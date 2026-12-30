@@ -73,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kachaem.app.BuildConfig
 import com.kachaem.app.core.AppUpdateInfo
+import com.kachaem.app.core.DoctorReport
 import com.kachaem.app.core.MediaStorePublisher
 import com.kachaem.app.core.MihomoManager
 import com.kachaem.app.core.VideoDownloader
@@ -119,6 +121,11 @@ fun MainScreen(
     systemVpnActive: Boolean,
     engineUpdateStatus: String,
     isUpdatingEngine: Boolean,
+    ytDlpVersion: String = "",
+    doctorReport: DoctorReport? = null,
+    doctorRunning: Boolean = false,
+    doctorProgress: String = "",
+    onRunDoctor: () -> Unit = {},
     availableAppUpdate: AppUpdateInfo?,
     appUpdateStatus: String,
     appUpdateProgress: Int,
@@ -395,6 +402,12 @@ fun MainScreen(
                 checks = checks,
                 engineUpdateStatus = engineUpdateStatus,
                 isUpdatingEngine = isUpdatingEngine,
+                ytDlpVersion = ytDlpVersion,
+                preferredClient = settings.preferredClient,
+                doctorReport = doctorReport,
+                doctorRunning = doctorRunning,
+                doctorProgress = doctorProgress,
+                onRunDoctor = onRunDoctor,
                 onApplyHwTune = onApplyHwTune,
                 onRunSelfCheck = onRunSelfCheck,
                 onUpdateEngine = onUpdateEngine,
@@ -799,20 +812,34 @@ private fun QueueTab(
                             }
                         }
                         if (showLog) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 150.dp)
-                                    .background(BgSurface, RoundedCornerShape(8.dp))
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(8.dp)
-                            ) {
-                                Text(
-                                    task.errorText,
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = Slate700
-                                )
+                            var errCopied by remember(task.id) { mutableStateOf(false) }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 150.dp)
+                                        .background(BgSurface, RoundedCornerShape(8.dp))
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(8.dp)
+                                ) {
+                                    Text(
+                                        task.errorText,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = Slate700
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(task.errorText))
+                                        errCopied = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (errCopied) "Скопировано" else "Копировать лог", fontSize = 11.sp)
+                                }
                             }
                         }
                     }
@@ -1153,6 +1180,35 @@ private fun SettingsTab(
                 }
 
                 if (settings.proxyMode == "mihomo_sub") {
+                    if (systemVpnActive) {
+                        Surface(
+                            color = Amber50,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, Amber700.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "Обнаружен двойной туннель: системный VPN + Mihomo",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Amber700
+                                )
+                                Text(
+                                    "Одновременная работа системного VPN и встроенного Mihomo часто вызывает ошибки 403 и обрыв потоков. Выберите один режим.",
+                                    fontSize = 11.sp,
+                                    color = Slate700
+                                )
+                                OutlinedButton(
+                                    onClick = { onUpdate(settings.copy(proxyMode = "")) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Переключить на системный VPN", fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = settings.subUrl,
                         onValueChange = { onUpdate(settings.copy(subUrl = it)) },
@@ -1299,6 +1355,10 @@ private fun SettingsTab(
                     Text("Вшивать субтитры", fontSize = 13.sp, color = Slate900)
                     Switch(checked = settings.embedSubs, onCheckedChange = { onUpdate(settings.copy(embedSubs = it)) })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Автообновление yt-dlp при ошибке 403", fontSize = 12.sp, color = Slate900, modifier = Modifier.weight(1f))
+                    Switch(checked = settings.autoUpdateYtDlp, onCheckedChange = { onUpdate(settings.copy(autoUpdateYtDlp = it)) })
+                }
                 OutlinedTextField(
                     value = settings.customArgs,
                     onValueChange = { onUpdate(settings.copy(customArgs = it)) },
@@ -1330,16 +1390,137 @@ private fun DiagnosticsTab(
     checks: List<SelfCheckItem>,
     engineUpdateStatus: String,
     isUpdatingEngine: Boolean,
+    ytDlpVersion: String,
+    preferredClient: String,
+    doctorReport: DoctorReport?,
+    doctorRunning: Boolean,
+    doctorProgress: String,
+    onRunDoctor: () -> Unit,
     onApplyHwTune: () -> Unit,
     onRunSelfCheck: () -> Unit,
     onUpdateEngine: () -> Unit,
     onFixCheck: (String) -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    var reportCopied by remember(doctorReport) { mutableStateOf(false) }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item {
+            SectionCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Агент автодиагностики", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)
+                    TagChip(
+                        text = if (preferredClient.isBlank()) "Клиент: авто" else "Клиент: $preferredClient",
+                        bg = Blue50,
+                        fg = Blue600
+                    )
+                }
+                Text(
+                    "Проверяет сеть/VPN, подписку Mihomo, обновляет yt-dlp, подбирает рабочий клиент YouTube (android_vr / tv / ios / mweb) и запоминает его автоматически.",
+                    fontSize = 11.sp,
+                    color = Slate500
+                )
+                Text(
+                    "yt-dlp: ${ytDlpVersion.ifBlank { "определяется..." }}",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = Slate700
+                )
+                Button(
+                    onClick = onRunDoctor,
+                    enabled = !doctorRunning,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(vertical = 11.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Blue600)
+                ) {
+                    Text(
+                        if (doctorRunning) "Выполняется диагностика..." else "Запустить диагностику и автолечение",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (doctorRunning) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    if (doctorProgress.isNotBlank()) {
+                        Text(doctorProgress, fontSize = 11.sp, color = Blue600, fontWeight = FontWeight.Medium)
+                    }
+                }
+                if (doctorReport != null) {
+                    val okAll = doctorReport.learnedClient != null
+                    Surface(
+                        color = if (okAll) Green50 else Amber50,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            doctorReport.verdict,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (okAll) Green700 else Amber700,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        doctorReport.steps.forEach { st ->
+                            val stFg = when (st.status) {
+                                "ok" -> Green700
+                                "warn" -> Amber700
+                                else -> Red700
+                            }
+                            val stBg = when (st.status) {
+                                "ok" -> Green50
+                                "warn" -> Amber50
+                                else -> Red50
+                            }
+                            val stLabel = when (st.status) {
+                                "ok" -> "OK"
+                                "warn" -> "ВНИМ"
+                                else -> "ОШИБКА"
+                            }
+                            Surface(
+                                color = BgSurface,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(st.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Slate900, modifier = Modifier.weight(1f))
+                                        TagChip(text = stLabel, bg = stBg, fg = stFg)
+                                    }
+                                    Text(st.detail, fontSize = 11.sp, color = Slate700)
+                                }
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(doctorReport.fullReportText))
+                            reportCopied = true
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (reportCopied) "Отчёт скопирован" else "Скопировать отчёт")
+                    }
+                }
+            }
+        }
         item {
             SectionCard {
                 Text("Проверка устройства", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Slate900)

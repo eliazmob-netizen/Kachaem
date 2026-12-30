@@ -84,7 +84,7 @@ jobs:
       - name: Prepare APK and update.json
         id: apk
         run: |
-          VER_NAME="1.6"
+          VER_NAME="1.7"
           APK_FILE="kachaem-android-v${VER_NAME}.apk"
           cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
           SIZE="$(ls -lh "$APK_FILE" | awk '{print $5}')"
@@ -99,7 +99,7 @@ jobs:
             "versionCode": ${VERSION_CODE},
             "versionName": "${VER_NAME} (b${{ github.run_number }})",
             "apkUrl": "${APK_URL}",
-            "notes": "Фоновое автообновление с докачкой (не рвётся при сворачивании), параллельный подбор YouTube-серверов Mihomo, лог Mihomo и исправление окна ссылки"
+            "notes": "Агент автодиагностики и самолечения, исправление заглушки Mihomo COMPATIBLE, автоподбор клиентов YouTube (android_vr/tv/ios/mweb) от ошибки 403 и автообновление yt-dlp"
           }
           EOF
           echo "file=$APK_FILE" >> "$GITHUB_OUTPUT"
@@ -114,7 +114,7 @@ jobs:
           tag_name: ${{ steps.apk.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: "Качаем Android v${{ steps.apk.outputs.ver }} (сборка #${{ github.run_number }}, код ${VERSION_CODE})"
-          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}, подпись: `${{ steps.signing.outputs.mode }}`). Android 1.6: фоновая загрузка обновлений через ForegroundService + докачка Range, исправленный запуск Mihomo для Android (chrome fingerprint, DoH, параллельный тест YouTube), лог Mihomo и обновлённое окно ссылки."
+          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}, подпись: `${{ steps.signing.outputs.mode }}`). Android 1.7: встроенный агент автодиагностики («ИИ-доктор») с отчётом для копирования, фильтр фейкового узла COMPATIBLE в Mihomo, автоподбор player_client от 403 Forbidden, автообновление yt-dlp (NIGHTLY/STABLE) и предупреждение о двойном туннеле VPN + Mihomo."
           files: |
             ${{ steps.apk.outputs.file }}
             update.json
