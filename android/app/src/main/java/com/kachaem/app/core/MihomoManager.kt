@@ -26,6 +26,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.Socket
 import java.net.URI
 import java.net.URL
@@ -35,31 +36,35 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Manages the REAL embedded Mihomo core (`libmihomo.so` packaged in jniLibs):
- * - Downloads Clash/Mihomo subscription YAML (handles quotes, BOM, CRLF, relative redirects)
+ * - Downloads fresh Clash/Mihomo subscription YAML on every connect (cache fallback only on network error)
  * - Supports 0-indent YAML lists (`proxies:\n- ...`), top-level YAML anchors, and `proxy-providers:`
  * - Uses plain Android-friendly DNS (matches working Windows config — no blocked DoH first)
- * - Uses `select` group YT_ACTIVE + REST controller on 127.0.0.1:9090
- * - Probes both /proxies/YT_ACTIVE and /proxies (and refreshes /providers/proxies with real HTTP status logging)
- * - Runs `libmihomo.so -t` on failure to expose the exact YAML/core error instead of misleading messages
+ * - Uses `select` groups YT_ACTIVE (:7890) and YT_PROBE (:7891) + REST controller on 127.0.0.1:9090
+ * - Continuously tests ALL servers in rounds in background, switching YT_ACTIVE (+ DELETE /connections)
+ *   when the active node dies or a faster node beats it by `proxySwitchStep` MB/s
  * - Never leaves a fake green `127.0.0.1:7890` status when 0 real servers exist
  * - Enforces cookies OFF whenever proxyMode == "mihomo_sub"
  */
 object MihomoManager {
     private const val DEFAULT_MIHOMO_HOST = "127.0.0.1"
     private const val DEFAULT_MIHOMO_PORT = 7890
+    private const val PROBE_PORT = 7891
     private const val DEFAULT_API_PORT = 9090
     private const val DEFAULT_MIHOMO_URL = "http://127.0.0.1:7890"
     private const val API_BASE = "http://127.0.0.1:9090"
     private const val GROUP_NAME = "YT_ACTIVE"
+    private const val PROBE_GROUP_NAME = "YT_PROBE"
     private const val YOUTUBE_TEST_URL = "https://www.youtube.com/generate_204"
-    private const val IDLE_GRACE_MS = 60_000L
+    private const val SPEED_PROBE_URL = "https://speed.cloudflare.com/__down?bytes=2000000"
+    private const val IDLE_GRACE_MS = 15_000L
 
     private val PSEUDO_OR_GROUP_TYPES = setOf(
         "DIRECT", "REJECT", "REJECTDROP", "REJECT-DROP", "COMPATIBLE", "PASS",
         "SELECTOR", "URLTEST", "FALLBACK", "LOADBALANCE", "RELAY"
     )
     private val PSEUDO_NAMES = setOf(
-        "DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "GLOBAL", GROUP_NAME.uppercase()
+        "DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "GLOBAL",
+        GROUP_NAME.uppercase(), PROBE_GROUP_NAME.uppercase()
     )
 
     data class MihomoState(
@@ -67,14 +72,20 @@ object MihomoManager {
         val reachable: Boolean = false,
         val embeddedAvailable: Boolean = false,
         val activeNode: String = "—",
+        val activeMBs: Double = 0.0,
         val nodeIndex: Int = 0,
         val nodeCount: Int = 0,
         val workingCount: Int = 0,
+        val checkedCount: Int = 0,
+        val roundNumber: Int = 0,
+        val switchCount: Int = 0,
+        val bgSearchActive: Boolean = false,
         val statusText: String = "Остановлен",
         val lastError: String = "",
         val lastSubSummary: String = "",
         val lastDebugDetails: String = "",
-        val autoManaged: Boolean = false
+        val autoManaged: Boolean = false,
+        val bypassedForVpn: Boolean = false
     )
 
     private data class SubFetchResult(
@@ -97,9 +108,22 @@ object MihomoManager {
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeLeases = AtomicInteger(0)
     private var idleStopJob: Job? = null
+    private var bgMonitorJob: Job? = null
 
     @Volatile
     private var process: Process? = null
+
+    @Volatile
+    private var activeNodeMBs: Double = 0.0
+
+    @Volatile
+    private var bestSeenNode: String = ""
+
+    @Volatile
+    private var bestSeenMBs: Double = 0.0
+
+    @Volatile
+    private var switchCounter: Int = 0
 
     @Volatile
     private var candidateNodes: List<String> = emptyList()
@@ -433,6 +457,13 @@ object MihomoManager {
             appendLine("geodata-mode: false")
             appendLine("external-controller: 127.0.0.1:$DEFAULT_API_PORT")
             appendLine()
+            appendLine("listeners:")
+            appendLine("  - name: yt-probe-in")
+            appendLine("    type: mixed")
+            appendLine("    port: $PROBE_PORT")
+            appendLine("    listen: 127.0.0.1")
+            appendLine("    proxy: $PROBE_GROUP_NAME")
+            appendLine()
             appendLine("dns:")
             appendLine("  enable: true")
             appendLine("  ipv6: false")
@@ -464,6 +495,20 @@ object MihomoManager {
             }
             appendLine("proxy-groups:")
             appendLine("  - name: $GROUP_NAME")
+            appendLine("    type: select")
+            if (proxyCount > 0) {
+                appendLine("    include-all: true")
+            }
+            if (providerNames.isNotEmpty()) {
+                appendLine("    use:")
+                providerNames.forEach { pn ->
+                    val safe = pn.replace("\"", "\\\"")
+                    appendLine("      - \"$safe\"")
+                }
+            } else if (proxyCount == 0 && hasProviders) {
+                appendLine("    include-all: true")
+            }
+            appendLine("  - name: $PROBE_GROUP_NAME")
             appendLine("    type: select")
             if (proxyCount > 0) {
                 appendLine("    include-all: true")
@@ -685,29 +730,71 @@ object MihomoManager {
         }.getOrNull()
     }
 
-    private fun switchToNode(nodeName: String, index: Int, total: Int, statusHint: String = ""): Boolean {
+    private fun setGroupNode(group: String, nodeName: String): Boolean {
         val body = JSONObject().put("name", nodeName).toString()
-        val (code, _) = apiRequestWithCode("PUT", "/proxies/$GROUP_NAME", body, timeoutMs = 3000)
-        val ok = code in 200..299
+        val (code, _) = apiRequestWithCode("PUT", "/proxies/$group", body, timeoutMs = 3000)
+        return code in 200..299
+    }
+
+    private fun measureNodeMBs(nodeName: String): Double {
+        if (!setGroupNode(PROBE_GROUP_NAME, nodeName)) return 0.0
+        var conn: HttpURLConnection? = null
+        return try {
+            val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(DEFAULT_MIHOMO_HOST, PROBE_PORT))
+            conn = (URL(SPEED_PROBE_URL).openConnection(proxy) as HttpURLConnection).apply {
+                connectTimeout = 4000
+                readTimeout = 4000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            val startNs = System.nanoTime()
+            val buf = ByteArray(32768)
+            var total = 0L
+            conn.inputStream.use { input ->
+                while (true) {
+                    val elapsedSec = (System.nanoTime() - startNs) / 1_000_000_000.0
+                    if (elapsedSec >= 4.0) break
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total >= 2_000_000L) break
+                }
+            }
+            val sec = (System.nanoTime() - startNs) / 1_000_000_000.0
+            if (total >= 65_536L && sec >= 0.15) {
+                Math.round(((total / 1_048_576.0) / sec) * 100.0) / 100.0
+            } else 0.0
+        } catch (_: Exception) {
+            0.0
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    private fun switchToNode(nodeName: String, index: Int, total: Int, statusHint: String = "", speedMBs: Double = -1.0): Boolean {
+        val ok = setGroupNode(GROUP_NAME, nodeName)
         if (ok) {
             closeAllConnections()
             currentNodeIdx = index
+            if (speedMBs >= 0.0) activeNodeMBs = speedMBs
             _state.value = _state.value.copy(
                 running = true,
                 reachable = true,
                 activeNode = nodeName,
+                activeMBs = if (speedMBs >= 0.0) speedMBs else _state.value.activeMBs,
                 nodeIndex = index + 1,
                 nodeCount = total,
+                switchCount = switchCounter,
                 lastError = "",
                 statusText = statusHint.ifBlank { "Сервер ${index + 1}/$total: $nodeName (cookies выкл.)" }
             )
-            runCatching { Thread.sleep(250) }
+            runCatching { Thread.sleep(200) }
         }
         return ok
     }
 
     suspend fun selectFastestWorkingNode(
-        limitToTest: Int = 32,
+        limitToTest: Int = Int.MAX_VALUE,
         onStatus: ((String) -> Unit)? = null
     ): String? = withContext(Dispatchers.IO) {
         var nodes = refreshNodesList()
@@ -720,23 +807,23 @@ object MihomoManager {
         }
         if (nodes.isEmpty()) return@withContext null
 
-        val toProbe = nodes.take(limitToTest)
-        val msgStart = "Проверяю серверы YouTube (0/${toProbe.size})..."
-        _state.value = _state.value.copy(nodeCount = nodes.size, statusText = msgStart)
+        val toProbe = if (limitToTest == Int.MAX_VALUE || limitToTest >= nodes.size) nodes else nodes.take(limitToTest)
+        val msgStart = "Проверяю все серверы YouTube (0/${toProbe.size})..."
+        _state.value = _state.value.copy(nodeCount = nodes.size, checkedCount = 0, statusText = msgStart)
         onStatus?.invoke(msgStart)
 
         val doneCount = AtomicInteger(0)
         val foundCount = AtomicInteger(0)
-        val sem = Semaphore(6)
+        val sem = Semaphore(8)
         val results = coroutineScope {
             toProbe.map { name ->
                 async(Dispatchers.IO) {
                     sem.withPermit {
-                        val ms = probeNodeDelay(name, 3500)
+                        val ms = probeNodeDelay(name, 2500)
                         val done = doneCount.incrementAndGet()
                         if (ms != null) foundCount.incrementAndGet()
                         val txt = "Проверка серверов $done/${toProbe.size} (ответили: ${foundCount.get()})"
-                        _state.value = _state.value.copy(statusText = txt)
+                        _state.value = _state.value.copy(checkedCount = done, workingCount = foundCount.get(), statusText = txt)
                         onStatus?.invoke(txt)
                         if (ms != null) name to ms else null
                     }
@@ -760,11 +847,110 @@ object MihomoManager {
         best
     }
 
+    fun startBackgroundMonitor(settings: AppSettings) {
+        if (settings.proxyMode != "mihomo_sub" || !settings.bgProxySearch) {
+            stopBackgroundMonitor()
+            return
+        }
+        if (bgMonitorJob?.isActive == true) return
+        val step = settings.proxySwitchStep.coerceAtLeast(0.5)
+        bgMonitorJob = managerScope.launch {
+            var round = 1
+            var hasActiveMeasured = false
+            _state.value = _state.value.copy(bgSearchActive = true, roundNumber = round)
+            while (process?.isAlive == true) {
+                val nodes = if (candidateNodes.isNotEmpty()) candidateNodes else refreshNodesList()
+                if (nodes.isEmpty()) {
+                    delay(2000)
+                    continue
+                }
+                for ((idx, node) in nodes.withIndex()) {
+                    if (process?.isAlive != true) break
+                    _state.value = _state.value.copy(
+                        bgSearchActive = true,
+                        checkedCount = idx + 1,
+                        nodeCount = nodes.size,
+                        roundNumber = round,
+                        switchCount = switchCounter
+                    )
+                    val delayMs = probeNodeDelay(node, 2500)
+                    val curActive = _state.value.activeNode
+                    if (delayMs == null) {
+                        // Active node died! Switch immediately to best alive server (or next candidate)
+                        if (node == curActive) {
+                            val fallback = if (bestSeenNode.isNotBlank() && bestSeenNode != node && nodes.contains(bestSeenNode)) {
+                                bestSeenNode
+                            } else {
+                                nodes[(idx + 1) % nodes.size]
+                            }
+                            val fbIdx = nodes.indexOf(fallback).coerceAtLeast(0)
+                            switchCounter++
+                            val fbSpd = if (fallback == bestSeenNode) bestSeenMBs else 0.0
+                            switchToNode(
+                                fallback,
+                                fbIdx,
+                                nodes.size,
+                                "Автопереключение (узел упал): $fallback",
+                                speedMBs = fbSpd
+                            )
+                            hasActiveMeasured = fbSpd > 0.0
+                        }
+                        continue
+                    }
+
+                    // Measure real throughput via dedicated YT_PROBE port (:7891) without disturbing active download
+                    val spd = if (isPortOpen(DEFAULT_MIHOMO_HOST, PROBE_PORT, 250)) {
+                        measureNodeMBs(node)
+                    } else 0.0
+
+                    if (spd <= 0.0) continue
+
+                    if (spd > bestSeenMBs) {
+                        bestSeenNode = node
+                        bestSeenMBs = spd
+                    }
+
+                    if (node == _state.value.activeNode) {
+                        activeNodeMBs = spd
+                        hasActiveMeasured = true
+                        _state.value = _state.value.copy(activeMBs = spd)
+                        continue
+                    }
+
+                    // Switch immediately if no active speed yet OR new node is faster by >= proxySwitchStep (default +3 MB/s)
+                    if (!hasActiveMeasured || spd >= activeNodeMBs + step) {
+                        switchCounter++
+                        hasActiveMeasured = true
+                        lastGoodNode = node
+                        switchToNode(
+                            node,
+                            idx,
+                            nodes.size,
+                            "Быстрее (+${String.format("%.1f", step)} МБ/с): $node (${String.format("%.1f", spd)} МБ/с)",
+                            speedMBs = spd
+                        )
+                    }
+                }
+                round++
+                _state.value = _state.value.copy(roundNumber = round)
+                delay(2500)
+            }
+            _state.value = _state.value.copy(bgSearchActive = false)
+        }
+    }
+
+    fun stopBackgroundMonitor() {
+        bgMonitorJob?.cancel()
+        bgMonitorJob = null
+        _state.value = _state.value.copy(bgSearchActive = false)
+    }
+
     suspend fun switchToNextNode(reason: String = "повтор через другой сервер"): String? = withContext(Dispatchers.IO) {
         val nodes = if (candidateNodes.isNotEmpty()) candidateNodes else refreshNodesList()
         if (nodes.isEmpty()) return@withContext null
         val nextIdx = (currentNodeIdx + 1) % nodes.size
         val node = nodes[nextIdx]
+        switchCounter++
         switchToNode(node, nextIdx, nodes.size, "Сервер ${nextIdx + 1}/${nodes.size}: $node ($reason)")
         node
     }
@@ -778,8 +964,7 @@ object MihomoManager {
 
     fun maxFailoverAttempts(): Int {
         val total = candidateNodes.size
-        if (total <= 0) return 1
-        return maxOf(responsiveNodesCount, minOf(total, 12)).coerceIn(1, minOf(total, 20))
+        return total.coerceAtLeast(1)
     }
 
     private fun startEmbeddedProcessLocked(context: Context, settings: AppSettings, autoManaged: Boolean): Boolean {
@@ -981,8 +1166,12 @@ object MihomoManager {
     }
 
     private fun stopProcessLocked() {
+        stopBackgroundMonitor()
         val p = process
         process = null
+        activeNodeMBs = 0.0
+        bestSeenNode = ""
+        bestSeenMBs = 0.0
         if (p != null) {
             runCatching { p.destroy() }
             runCatching {
@@ -993,22 +1182,46 @@ object MihomoManager {
         }
     }
 
+    fun shouldSkipForSystemVpn(context: Context, settings: AppSettings): Boolean {
+        return settings.proxyMode == "mihomo_sub" && settings.skipMihomoOnVpn && isSystemVpnActive(context)
+    }
+
     suspend fun acquireForWork(
         context: Context,
         settings: AppSettings,
         onStatus: ((String) -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (settings.proxyMode != "mihomo_sub") return@withContext false
+        if (shouldSkipForSystemVpn(context, settings)) {
+            lifecycleMutex.withLock {
+                if (_state.value.autoManaged && process != null) stopProcessLocked()
+                _state.value = _state.value.copy(
+                    running = false,
+                    reachable = false,
+                    activeNode = "—",
+                    activeMBs = 0.0,
+                    bgSearchActive = false,
+                    bypassedForVpn = true,
+                    lastError = "",
+                    statusText = "Системный VPN активен → Mihomo пропущен"
+                )
+            }
+            onStatus?.invoke("Системный VPN активен — работаю напрямую через VPN")
+            return@withContext false
+        }
         idleStopJob?.cancel()
         idleStopJob = null
         activeLeases.incrementAndGet()
-        onStatus?.invoke("Запуск Mihomo...")
+        onStatus?.invoke("Обновление подписки и запуск Mihomo...")
         val started = lifecycleMutex.withLock {
             startEmbeddedProcessLocked(context, settings, autoManaged = settings.autoMihomoLifecycle)
         }
         if (started && isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_API_PORT)) {
             if (responsiveNodesCount == 0 || !lastGoodNode.isNullOrBlank() && !_state.value.activeNode.equals(lastGoodNode)) {
-                selectFastestWorkingNode(limitToTest = 32, onStatus = onStatus)
+                selectFastestWorkingNode(limitToTest = Int.MAX_VALUE, onStatus = onStatus)
+            }
+            if (settings.bgProxySearch) {
+                startBackgroundMonitor(settings)
             }
         }
         if (!started) {
@@ -1020,6 +1233,7 @@ object MihomoManager {
     suspend fun releaseAfterWork(settings: AppSettings) = withContext(Dispatchers.IO) {
         val left = activeLeases.decrementAndGet().coerceAtLeast(0)
         if (left == 0 && settings.autoMihomoLifecycle) {
+            stopBackgroundMonitor()
             idleStopJob?.cancel()
             idleStopJob = managerScope.launch {
                 delay(IDLE_GRACE_MS)
@@ -1031,6 +1245,8 @@ object MihomoManager {
                                 running = false,
                                 reachable = false,
                                 activeNode = "—",
+                                activeMBs = 0.0,
+                                bgSearchActive = false,
                                 statusText = "Остановлен автоматически (режим ожидания)",
                                 autoManaged = false
                             )
@@ -1044,6 +1260,23 @@ object MihomoManager {
     suspend fun ensureRunningForQueue(context: Context, settings: AppSettings): Boolean = withContext(Dispatchers.IO) {
         idleStopJob?.cancel()
         idleStopJob = null
+        if (shouldSkipForSystemVpn(context, settings)) {
+            lifecycleMutex.withLock {
+                if (_state.value.autoManaged && process != null) stopProcessLocked()
+                _state.value = _state.value.copy(
+                    running = false,
+                    reachable = false,
+                    embeddedAvailable = findMihomoBinary(context) != null,
+                    activeNode = "—",
+                    activeMBs = 0.0,
+                    bgSearchActive = false,
+                    bypassedForVpn = true,
+                    lastError = "",
+                    statusText = "Системный VPN активен → Mihomo пропущен"
+                )
+            }
+            return@withContext true
+        }
         val started = lifecycleMutex.withLock {
             when (settings.proxyMode) {
                 "mihomo_sub" -> startEmbeddedProcessLocked(context, settings, autoManaged = settings.autoMihomoLifecycle)
@@ -1073,7 +1306,10 @@ object MihomoManager {
         }
         if (started && settings.proxyMode == "mihomo_sub" && isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_API_PORT)) {
             if (responsiveNodesCount == 0 || lastGoodNode.isNullOrBlank()) {
-                selectFastestWorkingNode(limitToTest = 32)
+                selectFastestWorkingNode(limitToTest = Int.MAX_VALUE)
+            }
+            if (settings.bgProxySearch) {
+                startBackgroundMonitor(settings)
             }
         }
         started
@@ -1081,6 +1317,7 @@ object MihomoManager {
 
     fun stopAfterQueueIfAuto() {
         if (activeLeases.get() > 0) return
+        stopBackgroundMonitor()
         if (_state.value.autoManaged && process != null) {
             idleStopJob?.cancel()
             idleStopJob = managerScope.launch {
@@ -1091,6 +1328,8 @@ object MihomoManager {
                         running = false,
                         reachable = false,
                         activeNode = "—",
+                        activeMBs = 0.0,
+                        bgSearchActive = false,
                         statusText = "Остановлен после очереди",
                         autoManaged = false
                     )
@@ -1102,8 +1341,20 @@ object MihomoManager {
     suspend fun toggleManual(context: Context, settings: AppSettings) = withContext(Dispatchers.IO) {
         idleStopJob?.cancel()
         idleStopJob = null
+        val isRunningNow = process?.isAlive == true || (_state.value.running && _state.value.nodeCount > 0)
+        if (!isRunningNow && shouldSkipForSystemVpn(context, settings)) {
+            _state.value = _state.value.copy(
+                running = false,
+                reachable = false,
+                embeddedAvailable = findMihomoBinary(context) != null,
+                bypassedForVpn = true,
+                lastError = "",
+                statusText = "Системный VPN активен → Mihomo пропущен (откл. галочку ниже, если добавили «Качаем» в исключения VPN)"
+            )
+            return@withContext
+        }
         val started = lifecycleMutex.withLock {
-            if (process?.isAlive == true || (_state.value.running && _state.value.nodeCount > 0)) {
+            if (isRunningNow) {
                 stopProcessLocked()
                 _state.value = MihomoState(
                     running = false,
@@ -1117,11 +1368,14 @@ object MihomoManager {
             }
         }
         if (started && isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_API_PORT)) {
-            selectFastestWorkingNode(limitToTest = 32)
+            selectFastestWorkingNode(limitToTest = Int.MAX_VALUE)
+            if (settings.bgProxySearch) {
+                startBackgroundMonitor(settings)
+            }
         }
     }
 
-    fun activeProxyUrl(settings: AppSettings): String? {
+    fun activeProxyUrl(settings: AppSettings, context: Context? = null): String? {
         return when (settings.proxyMode) {
             "local" -> {
                 val raw = settings.proxyUrl.trim()
@@ -1131,6 +1385,8 @@ object MihomoManager {
                 } else null
             }
             "mihomo_sub" -> {
+                if (context != null && shouldSkipForSystemVpn(context, settings)) return null
+                if (_state.value.bypassedForVpn && settings.skipMihomoOnVpn) return null
                 if (isPortOpen(DEFAULT_MIHOMO_HOST, DEFAULT_MIHOMO_PORT) && _state.value.nodeCount > 0) DEFAULT_MIHOMO_URL else null
             }
             else -> null

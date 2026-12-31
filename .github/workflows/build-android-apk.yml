@@ -152,7 +152,7 @@ jobs:
       - name: Prepare APK and update.json
         id: apk
         run: |
-          VER_NAME="1.9"
+          VER_NAME="1.11"
           APK_FILE="kachaem-android-v${VER_NAME}.apk"
           cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
           SIZE="$(ls -lh "$APK_FILE" | awk '{print $5}')"
@@ -167,7 +167,7 @@ jobs:
             "versionCode": ${VERSION_CODE},
             "versionName": "${VER_NAME} (b${{ github.run_number }})",
             "apkUrl": "${APK_URL}",
-            "notes": "Автозапуск по активному профилю или меню выбора потока/профиля с вопросом о конвертации, настраиваемые подпапки и имена файлов (по умолчанию канал / ГГГГ.ММ.ДД - название), очистка названий от хештегов и мусора, фон превью на карточках загрузки"
+            "notes": "Умный автоприоритет VPN/Mihomo: переключатель «При активном VPN не запускать Mihomo» (по умолчанию вкл.) — исключает двойной туннель и потерю скорости; выключите, если добавили «Качаем» в исключения VPN"
           }
           EOF
           echo "file=$APK_FILE" >> "$GITHUB_OUTPUT"
@@ -182,7 +182,7 @@ jobs:
           tag_name: ${{ steps.apk.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: "Качаем Android v${{ steps.apk.outputs.ver }} (сборка #${{ github.run_number }}, код ${{ env.VERSION_CODE }})"
-          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}, подпись: `${{ steps.signing.outputs.mode }}`). Android 1.9: автозапуск по активному профилю без подтверждения, режим меню выбора потока/профиля с вопросом о конвертации, настраиваемые шаблоны подпапки и имени файла (по умолчанию {channel}/{date} - {title}), очистка названий от хештегов/эмодзи/мусора и фон превью на карточках загрузки."
+          body: "Готовый APK собран автоматически из коммита `${{ github.sha }}` (размер: ${{ steps.apk.outputs.size }}, подпись: `${{ steps.signing.outputs.mode }}`). Android 1.11 (платформа 2026.12): добавлен переключатель «При активном VPN не запускать Mihomo» (по умолчанию включён) — при включённом системном VPN загрузка идёт напрямую через VPN без двойного туннеля и потери скорости; выключите переключатель, только если добавили «Качаем» в исключения VPN."
           files: |
             ${{ steps.apk.outputs.file }}
             update.json

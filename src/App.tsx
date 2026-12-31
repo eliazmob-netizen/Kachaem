@@ -89,6 +89,7 @@ function loadStoredSettings(): AppSettings {
       AutoUpdateTools: parsed.AutoUpdateTools !== false,
       BgProxySearch: parsed.BgProxySearch !== false,
       AutoMihomoLifecycle: parsed.AutoMihomoLifecycle !== false,
+      SkipMihomoOnVpn: parsed.SkipMihomoOnVpn !== false,
       AppIconId: parsed.AppIconId || 'compass_k',
       LinkActionMode: parsed.LinkActionMode === 'prompt' ? 'prompt' : 'auto',
       SubfolderTemplate: typeof parsed.SubfolderTemplate === 'string' ? parsed.SubfolderTemplate : '{channel}',
@@ -234,6 +235,7 @@ export function App() {
           AutoUpdateTools: parsed.AutoUpdateTools !== false,
           BgProxySearch: parsed.BgProxySearch !== false,
           AutoMihomoLifecycle: parsed.AutoMihomoLifecycle !== false,
+          SkipMihomoOnVpn: parsed.SkipMihomoOnVpn !== false,
           AppIconId: parsed.AppIconId || 'compass_k',
           LinkActionMode: parsed.LinkActionMode === 'prompt' ? 'prompt' : 'auto',
           SubfolderTemplate: typeof parsed.SubfolderTemplate === 'string' ? parsed.SubfolderTemplate : '{channel}',
@@ -1569,6 +1571,20 @@ export function App() {
                           className="accent-blue-600 w-4 h-4"
                         />
                         Автоматически запускать Mihomo вместе со скачиванием и выключать после окончания
+                      </label>
+                      <label className="inline-flex items-start gap-2 text-sm text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={settings.SkipMihomoOnVpn}
+                          onChange={(e) => updateSettings({ SkipMihomoOnVpn: e.target.checked })}
+                          className="accent-blue-600 w-4 h-4 mt-0.5"
+                        />
+                        <span>
+                          При активном VPN не запускать Mihomo
+                          <span className="block text-xs text-slate-500">
+                            Выключите, только если приложение добавлено в исключения VPN (Split Tunneling)
+                          </span>
+                        </span>
                       </label>
                       <p className="text-xs text-amber-700 font-medium">
                         В режиме подписки Mihomo cookies принудительно отключены ради безопасности аккаунта.

@@ -82,6 +82,7 @@ export interface AppSettings {
   ProxySwitchStep: number;
   BgProxySearch: boolean;
   AutoMihomoLifecycle: boolean;
+  SkipMihomoOnVpn: boolean;
   AppIconId: string;
   LoopMode: LoopMode;
   ActiveProfile: string;
@@ -120,10 +121,10 @@ export interface AppSettings {
   CleanTitle: boolean;
 }
 
-export const PLATFORM_VERSION = '2026.10';
-export const ENGINE_VERSION = 'v3.37';
-export const STUDIO_VERSION = '2.11';
-export const ANDROID_VERSION = '1.9';
+export const PLATFORM_VERSION = '2026.12';
+export const ENGINE_VERSION = 'v3.39';
+export const STUDIO_VERSION = '2.13';
+export const ANDROID_VERSION = '1.11';
 
 export const BUILT_IN_PROFILES: ProfileItem[] = [
   {
@@ -281,6 +282,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ProxySwitchStep: 3,
   BgProxySearch: true,
   AutoMihomoLifecycle: true,
+  SkipMihomoOnVpn: true,
   AppIconId: 'compass_k',
   LoopMode: 'off',
   ActiveProfile: 'legacy_tv_x264',
@@ -375,24 +377,43 @@ export function cleanVideoTitle(raw: string, forFileName = false): string {
   return text || 'video';
 }
 
+export function extractDirectFileName(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return '';
+  try {
+    const pathname = decodeURIComponent(new URL(trimmed).pathname);
+    const seg = pathname.split('/').pop() || '';
+    const match = seg.match(/^(.+)\.(mp4|mkv|webm|avi|mov|m4v|flv|ts|m3u8|mp3|m4a|opus|ogg|wav|flac)$/i);
+    if (!match) return '';
+    return match[1].replace(/[\\/*?"<>|:]/g, ' ').replace(/^[\s.\-_]+|[\s.\-_]+$/g, '');
+  } catch {
+    return '';
+  }
+}
+
 export function buildOutputPathPreview(
   settings: Pick<AppSettings, 'SubfolderTemplate' | 'FilenameTemplate' | 'CleanTitle'>,
   sampleRawTitle = '🔥 Куда исчезли рыцарские ордена? #история #shorts [HD]',
-  isPlaylist = false
+  isPlaylist = false,
+  uploadDate = '2026.12.28'
 ): string {
-  const titleStr = settings.CleanTitle
+  const directStem = extractDirectFileName(sampleRawTitle);
+  const titleStr = directStem
+    ? directStem
+    : settings.CleanTitle
     ? cleanVideoTitle(sampleRawTitle, true)
     : sampleRawTitle.replace(/:/g, ' -').replace(/[\\/*?"<>|]/g, ' ').replace(/\s{2,}/g, ' ').trim() || 'video';
 
+  const dateVal = directStem ? '' : uploadDate;
   const tokens: Record<string, string> = {
     title: titleStr,
-    channel: 'Redroom',
-    uploader: 'Егор Зырянов',
-    date: '2026.12.28',
-    year: '2026',
-    playlist: 'Средневековье',
+    channel: directStem ? '' : 'Redroom',
+    uploader: directStem ? '' : 'Егор Зырянов',
+    date: dateVal,
+    year: dateVal.slice(0, 4),
+    playlist: directStem ? '' : 'Средневековье',
     index: isPlaylist ? '01' : '',
-    id: 'dQw4w9WgXcQ',
+    id: directStem ? '' : 'dQw4w9WgXcQ',
     res: '1080p',
   };
 
@@ -402,7 +423,10 @@ export function buildOutputPathPreview(
   const subParts = (settings.SubfolderTemplate || '')
     .replace(/\\/g, '/')
     .split('/')
-    .map((s) => cleanVideoTitle(apply(s), true))
+    .map((s) => {
+      const expanded = apply(s).trim();
+      return expanded ? cleanVideoTitle(expanded, true) : '';
+    })
     .filter((s) => s && s !== 'video');
 
   const tplName = (settings.FilenameTemplate || '').trim() || '{date} - {title}';

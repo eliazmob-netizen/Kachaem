@@ -91,6 +91,7 @@ object QueueStore {
 class DownloadForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "kachaem_downloads"
+        const val DONE_CHANNEL_ID = "kachaem_done"
         const val NOTIF_ID = 1001
         const val ACTION_START_QUEUE = "com.kachaem.app.START_QUEUE"
         const val ACTION_PAUSE_ALL = "com.kachaem.app.PAUSE_ALL"
@@ -250,7 +251,7 @@ class DownloadForegroundService : Service() {
                             repo.saveSettings(latest.copy(preferredClient = learned))
                         }
                     },
-                    onMetadata = { mTitle, mThumb, mChannel, mUploader, mDate, mVidId, mPl ->
+                    onMetadata = { mTitle, mThumb, mChannel, mUploader, mDate, mVidId, mPl, mMediaInfo, mConvertInfo ->
                         QueueStore.updateTask(task.id) {
                             it.copy(
                                 title = mTitle.ifBlank { it.title },
@@ -259,7 +260,9 @@ class DownloadForegroundService : Service() {
                                 uploader = mUploader.ifBlank { it.uploader },
                                 uploadDate = mDate.ifBlank { it.uploadDate },
                                 videoId = mVidId.ifBlank { it.videoId },
-                                playlistTitle = mPl.ifBlank { it.playlistTitle }
+                                playlistTitle = mPl.ifBlank { it.playlistTitle },
+                                mediaInfo = mMediaInfo.ifBlank { it.mediaInfo },
+                                convertInfo = mConvertInfo.ifBlank { it.convertInfo }
                             )
                         }
                     }
@@ -282,11 +285,28 @@ class DownloadForegroundService : Service() {
                         stageText = "Сохранено"
                     )
                 }
+                val latest = QueueStore.tasks.value.firstOrNull { it.id == task.id } ?: task
+                notifyTaskFinished(
+                    taskId = task.id,
+                    title = "Загрузка завершена",
+                    body = buildString {
+                        append(latest.title)
+                        if (latest.mediaInfo.isNotBlank()) append("\n${latest.mediaInfo}")
+                    },
+                    isError = false
+                )
             } else {
                 val msg = result.exceptionOrNull()?.message ?: "Неизвестная ошибка"
                 QueueStore.updateTask(task.id) {
                     it.copy(status = TaskStatus.ERROR, speedText = "", stageText = "Ошибка", errorText = msg)
                 }
+                val latest = QueueStore.tasks.value.firstOrNull { it.id == task.id } ?: task
+                notifyTaskFinished(
+                    taskId = task.id,
+                    title = "Ошибка загрузки",
+                    body = "${latest.title}\n${VideoDownloader.friendlyError(msg)}",
+                    isError = true
+                )
             }
 
             schedulePending()
@@ -305,6 +325,32 @@ class DownloadForegroundService : Service() {
         }
     }
 
+    private fun notifyTaskFinished(taskId: String, title: String, body: String, isError: Boolean) {
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val openIntent = PendingIntent.getActivity(
+                this,
+                taskId.hashCode(),
+                Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val icon = if (isError) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done
+            val notif = NotificationCompat.Builder(this, DONE_CHANNEL_ID)
+                .setSmallIcon(icon)
+                .setContentTitle(title)
+                .setContentText(body.lineSequence().firstOrNull().orEmpty())
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setContentIntent(openIntent)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .build()
+            val nid = 2000 + (kotlin.math.abs(taskId.hashCode()) % 50000)
+            nm.notify(nid, notif)
+        }
+    }
+
     private fun updateNotification(finished: Boolean = false) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val active = QueueStore.tasks.value.filter { it.status == TaskStatus.RUNNING || it.status == TaskStatus.PAUSED }
@@ -314,15 +360,29 @@ class DownloadForegroundService : Service() {
         }
         val avg = active.map { it.progress }.average().toInt().coerceIn(0, 100)
         val first = active.first()
+        val mState = MihomoManager.state.value
+        val nodeLine = when {
+            mState.bypassedForVpn -> "Системный VPN активен → Mihomo пропущен"
+            mState.running && mState.nodeCount > 0 -> {
+                val spdPart = if (mState.activeMBs > 0.0) " · ${String.format("%.1f", mState.activeMBs)} МБ/с" else ""
+                val scanPart = if (mState.bgSearchActive) " · скан ${mState.checkedCount}/${mState.nodeCount} (р.${mState.roundNumber})" else ""
+                "Mihomo: ${mState.activeNode.take(20)}$spdPart$scanPart"
+            }
+            else -> ""
+        }
         val text = if (active.size == 1) {
-            "${first.title} · $avg% ${first.speedText}".trim()
+            buildString {
+                append("${first.title.take(40)} · $avg%")
+                if (first.speedText.isNotBlank()) append(" · ${first.speedText}")
+                if (first.stageText.isNotBlank()) append(" · ${first.stageText}")
+            }.trim()
         } else {
             "Активно задач: ${active.size} · средний прогресс $avg%"
         }
-        nm.notify(NOTIF_ID, buildNotification(text, avg, false))
+        nm.notify(NOTIF_ID, buildNotification(text, avg, false, subText = nodeLine))
     }
 
-    private fun buildNotification(text: String, progress: Int, indeterminate: Boolean): Notification {
+    private fun buildNotification(text: String, progress: Int, indeterminate: Boolean, subText: String = ""): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -335,16 +395,23 @@ class DownloadForegroundService : Service() {
             Intent(this, DownloadForegroundService::class.java).apply { action = ACTION_PAUSE_ALL },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Качаем")
+        val isDone = text.startsWith("Все загрузки")
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(if (isDone) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_sys_download)
+            .setContentTitle(if (isDone) "Качаем" else "Качаем · $progress%")
             .setContentText(text)
             .setContentIntent(openIntent)
-            .setOngoing(!text.startsWith("Все загрузки"))
+            .setOngoing(!isDone)
             .setOnlyAlertOnce(true)
             .setProgress(100, progress, indeterminate)
-            .addAction(android.R.drawable.ic_media_pause, "Пауза / Продолж.", pauseIntent)
-            .build()
+        if (subText.isNotBlank()) {
+            builder.setSubText(subText)
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText("$text\n$subText"))
+        }
+        if (!isDone) {
+            builder.addAction(android.R.drawable.ic_media_pause, "Пауза / Продолж.", pauseIntent)
+        }
+        return builder.build()
     }
 
     private fun createChannel() {
@@ -357,7 +424,15 @@ class DownloadForegroundService : Service() {
             ).apply {
                 description = getString(R.string.notif_channel_desc)
             }
+            val doneCh = NotificationChannel(
+                DONE_CHANNEL_ID,
+                "Завершение и ошибки загрузок",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Уведомления о завершённых файлах и ошибках скачивания"
+            }
             nm.createNotificationChannel(ch)
+            nm.createNotificationChannel(doneCh)
         }
     }
 

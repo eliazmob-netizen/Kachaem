@@ -175,6 +175,11 @@ fun MainScreen(
             statusFg = Green700
             statusBg = Green50
         }
+        systemVpnActive && settings.proxyMode == "mihomo_sub" && settings.skipMihomoOnVpn -> {
+            statusText = "VPN (без Mihomo)"
+            statusFg = Blue600
+            statusBg = Blue50
+        }
         systemVpnActive -> {
             statusText = "VPN активен"
             statusFg = Blue600
@@ -755,6 +760,29 @@ private fun QueueTab(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (task.kind == TaskKind.VIDEO && (task.mediaInfo.isNotBlank() || task.convertInfo.isNotBlank())) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    if (task.mediaInfo.isNotBlank()) {
+                                        Text(
+                                            task.mediaInfo,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (hasThumbBg) Color(0xFFBAE6FD) else Blue600,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (task.convertInfo.isNotBlank()) {
+                                        Text(
+                                            task.convertInfo,
+                                            fontSize = 10.sp,
+                                            color = if (hasThumbBg) Color(0xFFA7F3D0) else Green700,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                         }
                         IconButton(
                             onClick = { onRemoveTask(task.id) },
@@ -794,8 +822,10 @@ private fun QueueTab(
                             )
                         }
                         if (isRunning && mihomoState.running && settings.proxyMode == "mihomo_sub") {
+                            val spdPart = if (mihomoState.activeMBs > 0.0) " · ${String.format("%.1f", mihomoState.activeMBs)} МБ/с" else ""
+                            val bgPart = if (mihomoState.bgSearchActive) " · скан ${mihomoState.checkedCount}/${mihomoState.nodeCount} (р.${mihomoState.roundNumber})" else ""
                             Text(
-                                "Сервер: ${mihomoState.activeNode.take(32)}",
+                                "Сервер: ${mihomoState.activeNode.take(28)}$spdPart$bgPart",
                                 fontSize = 10.sp,
                                 color = if (hasThumbBg) Color(0xFF86EFAC) else Green700,
                                 maxLines = 1,
@@ -1401,31 +1431,33 @@ private fun SettingsTab(
 
                 if (settings.proxyMode == "mihomo_sub") {
                     if (systemVpnActive) {
+                        val skipping = settings.skipMihomoOnVpn
                         Surface(
-                            color = Amber50,
+                            color = if (skipping) Blue50 else Amber50,
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, Amber700.copy(alpha = 0.25f)),
+                            border = BorderStroke(1.dp, (if (skipping) Blue600 else Amber700).copy(alpha = 0.25f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    "Обнаружен двойной туннель: системный VPN + Mihomo",
+                                    if (skipping) {
+                                        "Системный VPN активен — Mihomo пропущен автоматически"
+                                    } else {
+                                        "Системный VPN + Mihomo включены одновременно"
+                                    },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Amber700
+                                    color = if (skipping) Blue600 else Amber700
                                 )
                                 Text(
-                                    "Одновременная работа системного VPN и встроенного Mihomo часто вызывает ошибки 403 и обрыв потоков. Выберите один режим.",
+                                    if (skipping) {
+                                        "Загрузка идёт сразу через ваш VPN без двойного туннеля. Как только VPN выключится — Mihomo запустится сам."
+                                    } else {
+                                        "Работает без двойного туннеля, только если «Качаем» добавлен в исключения (Split Tunneling) вашего VPN."
+                                    },
                                     fontSize = 11.sp,
                                     color = Slate700
                                 )
-                                OutlinedButton(
-                                    onClick = { onUpdate(settings.copy(proxyMode = "")) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Переключить на системный VPN", fontSize = 11.sp, maxLines = 1)
-                                }
                             }
                         }
                     }
@@ -1452,7 +1484,8 @@ private fun SettingsTab(
                                     mihomoState.lastError.isNotBlank() -> mihomoState.lastError
                                     mihomoState.running && mihomoState.nodeCount > 0 -> {
                                         val okPart = if (mihomoState.workingCount > 0) " (раб. ${mihomoState.workingCount})" else ""
-                                        "Сервер ${mihomoState.nodeIndex}/${mihomoState.nodeCount}$okPart: ${mihomoState.activeNode}"
+                                        val spdPart = if (mihomoState.activeMBs > 0.0) " · ${String.format("%.1f", mihomoState.activeMBs)} МБ/с" else ""
+                                        "Сервер ${mihomoState.nodeIndex}/${mihomoState.nodeCount}$okPart: ${mihomoState.activeNode}$spdPart"
                                     }
                                     else -> mihomoState.statusText
                                 },
@@ -1464,8 +1497,15 @@ private fun SettingsTab(
                                     else -> Amber700
                                 }
                             )
+                            if (mihomoState.running && mihomoState.bgSearchActive) {
+                                Text(
+                                    "Фон: проверено ${mihomoState.checkedCount}/${mihomoState.nodeCount} · круг ${mihomoState.roundNumber} · переключений: ${mihomoState.switchCount}",
+                                    fontSize = 10.sp,
+                                    color = Green700
+                                )
+                            }
                             Text(
-                                "При ошибке потока серверы перебираются автоматически. Cookies выключены для безопасности.",
+                                "Подписка обновляется при каждом подключении. Проверяются все серверы по кругу; переключение при шаге +${String.format("%.1f", settings.proxySwitchStep)} МБ/с или падении. Cookies выключены.",
                                 fontSize = 10.sp,
                                 color = Slate700
                             )
@@ -1511,6 +1551,20 @@ private fun SettingsTab(
                         Switch(
                             checked = settings.bgProxySearch,
                             onCheckedChange = { onUpdate(settings.copy(bgProxySearch = it)) }
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("При активном VPN не запускать Mihomo", fontSize = 12.sp, color = Slate900)
+                            Text(
+                                "Выключите, только если «Качаем» добавлен в исключения VPN",
+                                fontSize = 10.sp,
+                                color = Slate500
+                            )
+                        }
+                        Switch(
+                            checked = settings.skipMihomoOnVpn,
+                            onCheckedChange = { onUpdate(settings.copy(skipMihomoOnVpn = it)) }
                         )
                     }
                     Row(

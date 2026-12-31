@@ -1,5 +1,5 @@
 @echo off
-title Kachaem 2.11
+title Kachaem 2.13
 set "SELF=%~f0"
 set "ERR_LOG=%~dp0youtube_tv_studio_error.log"
 set "TMP_PS1=%TEMP%\yt_tv_studio_%RANDOM%%RANDOM%.ps1"
@@ -41,10 +41,10 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
-$script:platformVersion = "2026.10"
-$script:appVersion = "2.11"
-$script:engineVersion = "v3.37"
-$script:androidVersion = "1.9"
+$script:platformVersion = "2026.12"
+$script:appVersion = "2.13"
+$script:engineVersion = "v3.39"
+$script:androidVersion = "1.11"
 $script:mihomoAutoStarted = $false
 $script:appIconPath = ""
 $script:hwInfo = $null
@@ -320,6 +320,7 @@ function Get-DefaultSettings {
         ProxySwitchStep   = 3.0
         BgProxySearch     = $true
         AutoMihomoLifecycle = $true
+        SkipMihomoOnVpn   = $true
         AppIconId         = "compass_k"
         LoopMode          = "off"
         ActiveProfile     = "legacy_tv_x264"
@@ -622,8 +623,27 @@ function Stop-MihomoEngine {
     $script:sync.MihomoRound = 0
 }
 
+function Test-SystemVpnActive {
+    try {
+        $vpnPattern = '(?i)(wintun|wireguard|openvpn|\btap\b|\btun\d*|\bvpn\b|amnezia|nekobox|v2ray|xray|sing-box|proton|mullvad|nordlynx|tailscale|zerotier|happ|clash|sstp|l2tp|ikev2|\bppp\b)'
+        foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($ni.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+            if ($ni.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
+            $label = "$($ni.Name) $($ni.Description)"
+            if ($label -match $vpnPattern) { return $true }
+        }
+    } catch {}
+    return $false
+}
+
 function Start-MihomoEngine([string]$subSource, [double]$switchStepMBs, [bool]$bgSearch) {
     Stop-MihomoEngine
+    if (($script:cfg.SkipMihomoOnVpn -ne $false) -and (Test-SystemVpnActive)) {
+        $script:sync.MihomoError = ""
+        $script:sync.MihomoStatus = "Системный VPN активен — Mihomo пропущен"
+        Set-Toast "Системный VPN активен — Mihomo пропущен (снимите галочку, если добавили mihomo.exe в исключения VPN)"
+        return
+    }
     if ([string]::IsNullOrWhiteSpace($subSource)) {
         $script:sync.MihomoError = "Не указана ссылка или путь к подписке Mihomo."
         Set-Toast $script:sync.MihomoError
@@ -703,12 +723,11 @@ function Start-MihomoEngine([string]$subSource, [double]$switchStepMBs, [bool]$b
     }
 
     $firstNode = $null
-    $maxTry = [Math]::Min($nodes.Count, 30)
-    for ($i = 0; $i -lt $maxTry; $i++) {
+    for ($i = 0; $i -lt $nodes.Count; $i++) {
         $cand = [string]$nodes[$i]
         $enc = [System.Uri]::EscapeDataString($cand)
         try {
-            $d = Invoke-MihomoApi $apiBase $secret "GET" "/proxies/$enc/delay?timeout=2500&url=https://www.gstatic.com/generate_204" $null 4
+            $d = Invoke-MihomoApi $apiBase $secret "GET" "/proxies/$enc/delay?timeout=2000&url=https://www.gstatic.com/generate_204" $null 3
             if ($d -and $d.delay -gt 0) { $firstNode = $cand; break }
         } catch {}
     }
@@ -742,6 +761,17 @@ function Start-MihomoEngine([string]$subSource, [double]$switchStepMBs, [bool]$b
         $bestNode = ""
         $bestMBs = 0.0
 
+        function Close-AllConnections {
+            $resp = $null
+            try {
+                $req = [System.Net.HttpWebRequest]::Create("$apiBase/connections")
+                $req.Method = "DELETE"; $req.Proxy = $null; $req.Timeout = 2000; $req.ReadWriteTimeout = 2000
+                $req.Headers.Add("Authorization", "Bearer $($sync.Secret)")
+                $resp = $req.GetResponse()
+            } catch {} finally {
+                if ($resp) { try { $resp.Close() } catch {} }
+            }
+        }
         function Set-GroupNode([string]$group, [string]$nodeName) {
             $reqStream = $null; $resp = $null
             try {
@@ -752,7 +782,9 @@ function Start-MihomoEngine([string]$subSource, [double]$switchStepMBs, [bool]$b
                 $req.Headers.Add("Authorization", "Bearer $($sync.Secret)")
                 $req.ContentType = "application/json; charset=utf-8"; $req.ContentLength = $bytes.Length
                 $reqStream = $req.GetRequestStream(); $reqStream.Write($bytes, 0, $bytes.Length); $reqStream.Close(); $reqStream = $null
-                $resp = $req.GetResponse(); return $true
+                $resp = $req.GetResponse()
+                if ($group -eq "YT_ACTIVE") { Close-AllConnections }
+                return $true
             } catch { return $false } finally {
                 if ($resp) { try { $resp.Close() } catch {} }
                 if ($reqStream) { try { $reqStream.Close() } catch {} }
@@ -1238,10 +1270,24 @@ function Expand-NamingTemplate([string]$tpl, [hashtable]$tokens) {
     return $res
 }
 
+function Extract-DirectFileName([string]$rawUrl) {
+    if (-not $rawUrl -or ($rawUrl -notmatch '^https?://')) { return "" }
+    try {
+        $u = [System.Uri]$rawUrl
+        $path = [System.Uri]::UnescapeDataString($u.AbsolutePath)
+        $seg = [System.IO.Path]::GetFileName($path)
+        if ($seg -and ($seg -match '\.(mp4|mkv|webm|avi|mov|m4v|flv|ts|m3u8|mp3|m4a|opus|ogg|wav|flac)$')) {
+            return ([regex]::Replace([System.IO.Path]::GetFileNameWithoutExtension($seg), '[\\/:*?"<>|]', ' ')).Trim(' ', '.', '-')
+        }
+    } catch {}
+    return ""
+}
+
 function Resolve-NamingOutputPath([string]$baseOutDir, $cfg, [hashtable]$meta) {
     $cleanOn = ($cfg.CleanTitle -ne $false)
     $rawTitle = [string]$meta.Title
-    $titleForName = if ($cleanOn) { Clean-VideoTitle $rawTitle $true } else { [regex]::Replace($rawTitle, '[\\/:*?"<>|]', '_').Trim() }
+    $directStem = Extract-DirectFileName $rawTitle
+    $titleForName = if ($directStem) { $directStem } elseif ($cleanOn) { Clean-VideoTitle $rawTitle $true } else { [regex]::Replace($rawTitle, '[\\/:*?"<>|]', '_').Trim() }
     if (-not $titleForName) { $titleForName = "video" }
     $dateStr = Format-UploadDateStr ([string]$meta.UploadDate)
     $yearStr = if ($dateStr.Length -ge 4) { $dateStr.Substring(0, 4) } else { "" }
@@ -1273,6 +1319,8 @@ function Resolve-NamingOutputPath([string]$baseOutDir, $cfg, [hashtable]$meta) {
     }
     $fileTpl = if ($cfg.FilenameTemplate) { [string]$cfg.FilenameTemplate } else { "{date} - {title}" }
     $fileBase = Expand-NamingTemplate $fileTpl $tokens
+    $fileBase = [regex]::Replace($fileBase, '^\s*[-_.\u2013\u2014]+\s*|\s*[-_.\u2013\u2014]+\s*$', '')
+    $fileBase = [regex]::Replace($fileBase, '\s+-\s+-\s+', ' - ')
     $fileBase = [regex]::Replace($fileBase, '[\\/:*?"<>|]', ' ')
     $fileBase = [regex]::Replace($fileBase, '\s+', ' ').Trim(' ', '.', '-')
     if (-not $fileBase) { $fileBase = $titleForName }
@@ -1547,9 +1595,59 @@ function Start-DownloadJob($item, $cfg, $prof) {
             return ""
         }
 
+        function Format-LocalCodec([string]$c) {
+            if (-not $c -or $c -eq "none" -or $c -eq "unknown") { return "" }
+            $low = $c.ToLower()
+            if ($low.StartsWith("av01") -or $low.StartsWith("av1")) { return "AV1" }
+            if ($low.StartsWith("vp09") -or $low.StartsWith("vp9")) { return "VP9" }
+            if ($low.StartsWith("vp08") -or $low.StartsWith("vp8")) { return "VP8" }
+            if ($low.StartsWith("avc1") -or $low.StartsWith("h264")) { return "H.264" }
+            if ($low.StartsWith("hev1") -or $low.StartsWith("hvc1") -or $low.StartsWith("hevc") -or $low.StartsWith("h265")) { return "H.265" }
+            if ($low.StartsWith("mp4a") -or $low -eq "aac") { return "AAC" }
+            if ($low.StartsWith("opus")) { return "Opus" }
+            if ($low.StartsWith("ec-3") -or $low.StartsWith("eac3")) { return "EAC3" }
+            if ($low.StartsWith("ac-3") -or $low.StartsWith("ac3")) { return "AC3" }
+            if ($low.StartsWith("mp3") -or $low.StartsWith("libmp3")) { return "MP3" }
+            return ($c.Split('.')[0]).ToUpper()
+        }
+        function Format-LocalKbps([double]$kbps) {
+            if ($kbps -le 1) { return "" }
+            if ($kbps -ge 1000) { return ("{0:0.0} Мбит/с" -f ($kbps / 1000.0)) }
+            return ("{0:0} кбит/с" -f $kbps)
+        }
+        function Extract-LocalDirectName([string]$rawUrl) {
+            if (-not $rawUrl -or ($rawUrl -notmatch '^https?://')) { return "" }
+            try {
+                $u = [System.Uri]$rawUrl
+                $seg = [System.IO.Path]::GetFileName([System.Uri]::UnescapeDataString($u.AbsolutePath))
+                if ($seg -and ($seg -match '\.(mp4|mkv|webm|avi|mov|m4v|flv|ts|m3u8|mp3|m4a|opus|ogg|wav|flac)$')) {
+                    return ([regex]::Replace([System.IO.Path]::GetFileNameWithoutExtension($seg), '[\\/:*?"<>|]', ' ')).Trim(' ', '.', '-')
+                }
+            } catch {}
+            return ""
+        }
         try {
-            # Auto-probe metadata if missing (ensures auto-mode gets thumbnail, clean title, channel & date)
-            if ((-not $item.MetaLoaded) -or (-not $item.ThumbPath)) {
+            $directStem = Extract-LocalDirectName ([string]$item.Url)
+            if ($directStem -and (-not $item.RawTitle -or [string]$item.RawTitle -match '^https?://')) {
+                $item.RawTitle = $directStem
+                $item.Title = $directStem
+            }
+            $contUp = if ($cont) { $cont.ToUpper() } else { "MP4" }
+            $resLbl = if ($targetH -gt 0) { "${targetH}p" } else { "исх." }
+            $acLbl = if ($targetAudioCodec -and $targetAudioCodec -ne "auto") { " · $($targetAudioCodec.ToUpper())$(if ($targetAudioBitrate -gt 0) { " ${targetAudioBitrate}к" } else { "" })" } else { "" }
+            $item.ConvertInfo = if ($isAudioOnly) {
+                "Конвертация → аудио $contUp$acLbl"
+            } elseif ($videoMode -eq "reencode_video" -or $convertPolicy -eq "always") {
+                "Конвертация → $contUp H.264 $resLbl$acLbl"
+            } elseif ($videoMode -eq "copy_video_reencode_audio" -or ($targetAudioCodec -and $targetAudioCodec -ne "auto")) {
+                "Видео копия → $contUp$acLbl"
+            } elseif ($convertPolicy -eq "if_needed") {
+                "Если нужно → $contUp H.264 $resLbl"
+            } else {
+                "Без конвертации (копия) · $contUp"
+            }
+            # Auto-probe metadata if missing (ensures auto-mode gets thumbnail, clean title, channel, date & stream info)
+            if ((-not $item.MetaLoaded) -or (-not $item.ThumbPath) -or (-not $item.MediaInfo)) {
                 try {
                     $mPsi = New-Object System.Diagnostics.ProcessStartInfo
                     $mPsi.FileName = $ytExe; $mPsi.Arguments = $metaProbeStr
@@ -1561,18 +1659,29 @@ function Start-DownloadJob($item, $cfg, $prof) {
                     $mPr.WaitForExit()
                     if ($mRaw -and $mRaw.Trim().Length -gt 2) {
                         $mObj = $mRaw | ConvertFrom-Json
-                        if ($mObj.title) { $item.RawTitle = [string]$mObj.title }
+                        if ($mObj.title -and (-not $directStem -or [string]$mObj.title -notmatch '^https?://')) { $item.RawTitle = [string]$mObj.title }
                         if ($mObj.channel) { $item.Channel = [string]$mObj.channel }
                         if ($mObj.uploader) { $item.Uploader = [string]$mObj.uploader }
                         if ($mObj.upload_date) { $item.UploadDate = [string]$mObj.upload_date }
                         if ($mObj.id) { $item.VideoId = [string]$mObj.id }
                         if ($mObj.thumbnail) { $item.ThumbUrl = [string]$mObj.thumbnail }
+                        $mParts = New-Object System.Collections.Generic.List[string]
+                        if ($mObj.height -and [int]$mObj.height -gt 0) { $mParts.Add("$($mObj.height)p") }
+                        if ($mObj.fps -and [double]$mObj.fps -gt 0) { $mParts.Add("$([Math]::Round([double]$mObj.fps))fps") }
+                        $vcName = Format-LocalCodec ([string]$mObj.vcodec)
+                        $vbVal = if ($mObj.vbr) { [double]$mObj.vbr } elseif ($mObj.tbr) { [double]$mObj.tbr } else { 0 }
+                        $vbStr = Format-LocalKbps $vbVal
+                        if ($vcName -and $vbStr) { $mParts.Add("$vcName $vbStr") } elseif ($vcName) { $mParts.Add($vcName) } elseif ($vbStr) { $mParts.Add($vbStr) }
+                        $acName = Format-LocalCodec ([string]$mObj.acodec)
+                        $abStr = if ($mObj.abr) { Format-LocalKbps ([double]$mObj.abr) } else { "" }
+                        if ($acName -and $abStr) { $mParts.Add("$acName $abStr") } elseif ($acName) { $mParts.Add($acName) } elseif ($abStr) { $mParts.Add($abStr) }
+                        if ($mParts.Count -gt 0) { $item.MediaInfo = ($mParts -join " · ") }
                         $item.MetaLoaded = $true
                     }
                 } catch {}
             }
             if ($item.RawTitle) {
-                $item.Title = if ($cleanTitleOn) { Clean-LocalTitle ([string]$item.RawTitle) $false } else { [string]$item.RawTitle }
+                $item.Title = if ($cleanTitleOn -and -not $directStem) { Clean-LocalTitle ([string]$item.RawTitle) $false } else { [string]$item.RawTitle }
             }
             if ($item.ThumbUrl -and -not $item.ThumbPath) {
                 $item.ThumbPath = Fetch-LocalThumb ([string]$item.ThumbUrl) $activeProxy $thumbDirCfg
@@ -1586,7 +1695,9 @@ function Start-DownloadJob($item, $cfg, $prof) {
             $chVal = if ($item.Channel) { [string]$item.Channel } else { [string]$item.Uploader }
             $upVal = if ($item.Uploader) { [string]$item.Uploader } else { $chVal }
             $hasRealTitle = ($item.RawTitle -and ([string]$item.RawTitle -notmatch '^https?://'))
-            $titleForFile = if ($hasRealTitle) {
+            $titleForFile = if ($directStem) {
+                $directStem
+            } elseif ($hasRealTitle) {
                 if ($cleanTitleOn) { Clean-LocalTitle ([string]$item.RawTitle) $true } else { [regex]::Replace([string]$item.RawTitle, '[\\/:*?"<>|]', '_').Trim() }
             } else { "" }
             $tokMap = @{
@@ -1792,11 +1903,11 @@ function Start-DownloadJob($item, $cfg, $prof) {
     [void]$ps.BeginInvoke()
 }
 
-# ================= MODERN LIGHT WPF XAML UI (v2.11) =================
+# ================= MODERN LIGHT WPF XAML UI (v2.13) =================
 $xamlString = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Качаем 2.11"
+        Title="Качаем 2.13"
         Width="1220" Height="780" MinWidth="980" MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="#F4F6FA"
@@ -1911,7 +2022,7 @@ $xamlString = @'
       <DockPanel Margin="14,18">
         <StackPanel DockPanel.Dock="Top" Margin="10,0,10,18">
           <TextBlock Text="Качаем" FontSize="18" FontWeight="Bold" Foreground="#0F172A"/>
-          <TextBlock Text="Windows 2.11 · CLI v3.37 · APK 1.9" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
+          <TextBlock Text="Windows 2.13 · CLI v3.39 · APK 1.11" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
         </StackPanel>
 
         <Border DockPanel.Dock="Bottom" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="8,12,8,0">
@@ -2263,10 +2374,11 @@ $xamlString = @'
                               </StackPanel>
                               <TextBlock x:Name="TxtTitle" Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="#0F172A" TextTrimming="CharacterEllipsis"/>
                             </DockPanel>
-                            <DockPanel Margin="0,0,0,7">
+                            <DockPanel Margin="0,0,0,3">
                               <TextBlock x:Name="TxtSpeed" DockPanel.Dock="Right" Text="{Binding Speed}" FontSize="11.5" Foreground="#475569" Margin="10,0,0,0"/>
                               <TextBlock x:Name="TxtMeta" Text="{Binding MetaLine}" FontSize="11.5" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
                             </DockPanel>
+                            <TextBlock x:Name="TxtStreamInfo" Text="{Binding StreamInfoLine}" FontSize="10.5" Foreground="#2563EB" Margin="0,0,0,6" TextTrimming="CharacterEllipsis"/>
                             <ProgressBar x:Name="PbJob" Minimum="0" Maximum="100" Value="{Binding Progress}" Height="6" BorderThickness="0" Background="#E2E8F0" Foreground="#2563EB"/>
                           </StackPanel>
                         </Grid>
@@ -2277,6 +2389,7 @@ $xamlString = @'
                           <Setter TargetName="CardRoot" Property="BorderBrush" Value="#334155"/>
                           <Setter TargetName="TxtTitle" Property="Foreground" Value="#FFFFFF"/>
                           <Setter TargetName="TxtMeta" Property="Foreground" Value="#E2E8F0"/>
+                          <Setter TargetName="TxtStreamInfo" Property="Foreground" Value="#BAE6FD"/>
                           <Setter TargetName="TxtSpeed" Property="Foreground" Value="#F1F5F9"/>
                           <Setter TargetName="TxtPct" Property="Foreground" Value="#FFFFFF"/>
                           <Setter TargetName="TxtStage" Property="Foreground" Value="#7DD3FC"/>
@@ -2508,7 +2621,7 @@ $xamlString = @'
           <StackPanel x:Name="PageSettings" Visibility="Collapsed">
             <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
               <StackPanel>
-                <TextBlock Text="Основные параметры (общие с youtube_tv_downloader.bat v3.37)" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12"/>
+                <TextBlock Text="Основные параметры (общие с youtube_tv_downloader.bat v3.39)" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12"/>
                 <Grid Margin="0,0,0,10">
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="2*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="14"/><ColumnDefinition Width="1.4*"/>
@@ -2655,7 +2768,8 @@ $xamlString = @'
                       </StackPanel>
                     </Grid>
                     <CheckBox x:Name="SetBgProxySearch" Content="Фоновый поиск самого быстрого сервера по кругу (автоматическое переключение при ускорении)" Foreground="#1E3A8A" FontWeight="Medium" Margin="0,0,0,6"/>
-                    <CheckBox x:Name="SetAutoMihomo" Content="Автоматически запускать Mihomo вместе со скачиванием и выключать после окончания" Foreground="#1E3A8A" FontWeight="Medium" Margin="0,0,0,8"/>
+                    <CheckBox x:Name="SetAutoMihomo" Content="Автоматически запускать Mihomo вместе со скачиванием и выключать после окончания" Foreground="#1E3A8A" FontWeight="Medium" Margin="0,0,0,6"/>
+                    <CheckBox x:Name="SetSkipMihomoOnVpn" Content="При активном VPN не запускать Mihomo (выкл., если mihomo.exe добавлен в исключения VPN)" Foreground="#1E3A8A" FontWeight="Medium" Margin="0,0,0,8"/>
                     <TextBlock x:Name="TxtMihomoLive" Text="Статус Mihomo: остановлен" Foreground="#1E40AF" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap"/>
                   </StackPanel>
                 </Border>
@@ -2809,7 +2923,7 @@ $xamlString = @'
             <Border Style="{StaticResource CardBorder}">
               <StackPanel>
                 <TextBlock Text="Ярлык с иконкой и совместимость" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,8"/>
-                <TextBlock Text="Создайте ярлык «Качаем» на рабочем столе — ему автоматически назначается выбранная иконка #5 «Буква К» (tools\kachaem.ico) вместо стандартного значка .bat. Настройки едины с youtube_tv_downloader.bat v3.37 и Android 1.9." Foreground="#64748B" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                <TextBlock Text="Создайте ярлык «Качаем» на рабочем столе — ему автоматически назначается выбранная иконка #5 «Буква К» (tools\kachaem.ico) вместо стандартного значка .bat. Настройки едины с youtube_tv_downloader.bat v3.39 и Android 1.11." Foreground="#64748B" TextWrapping="Wrap" Margin="0,0,0,12"/>
                 <StackPanel Orientation="Horizontal">
                   <Button x:Name="BtnCreateShortcut" Content="Создать ярлык «Качаем»" Style="{StaticResource SecondaryBtn}" Margin="0,0,10,0"/>
                   <Button x:Name="BtnOpenToolsDir" Content="Открыть папку tools" Style="{StaticResource SecondaryBtn}"/>
@@ -2824,7 +2938,7 @@ $xamlString = @'
       <Border Grid.Row="2" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="24,0">
         <DockPanel>
           <TextBlock x:Name="FooterStatus" Text="Готово" Foreground="#475569" FontSize="12" VerticalAlignment="Center"/>
-          <TextBlock x:Name="FooterVersion" DockPanel.Dock="Right" Text="Качаем 2.11 · CLI v3.37 · Android 1.9" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+          <TextBlock x:Name="FooterVersion" DockPanel.Dock="Right" Text="Качаем 2.13 · CLI v3.39 · Android 1.11" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
         </DockPanel>
       </Border>
     </Grid>
@@ -3278,6 +3392,7 @@ function Refresh-SettingsUI {
     (Get-Ctl "SetProxySwitchStep").Text = [string]$script:cfg.ProxySwitchStep
     (Get-Ctl "SetBgProxySearch").IsChecked = ($script:cfg.BgProxySearch -ne $false)
     (Get-Ctl "SetAutoMihomo").IsChecked = ($script:cfg.AutoMihomoLifecycle -ne $false)
+    (Get-Ctl "SetSkipMihomoOnVpn").IsChecked = ($script:cfg.SkipMihomoOnVpn -ne $false)
     (Get-Ctl "SetCookieVal").Text = if ($script:cfg.CookieMode -eq "browser") { [string]$script:cfg.CookieBrowser } else { [string]$script:cfg.CookieFile }
 
     (Get-Ctl "ChkArchive").IsChecked = [bool]$script:cfg.UseArchive
@@ -3351,9 +3466,13 @@ function Refresh-QueueUI {
             $j.ThumbSource = Get-ThumbBitmap ([string]$j.ThumbPath)
         }
         $hasThumb = ($null -ne $j.ThumbSource)
+        $streamParts = New-Object System.Collections.Generic.List[string]
+        if ($j.MediaInfo) { $streamParts.Add([string]$j.MediaInfo) }
+        if ($j.ConvertInfo) { $streamParts.Add([string]$j.ConvertInfo) }
         $row = [PSCustomObject]@{
             Id = $j.Id; Title = $j.Title; ProfileName = $j.ProfileName
             ModeText = $modeTxt; MetaLine = "$($j.ProfileName) · $modeTxt"
+            StreamInfoLine = ($streamParts -join "  |  ")
             Stage = $j.Stage; Progress = [double]$j.Progress
             ProgressText = if ($j.Status -eq "staged") { "—" } else { "$($j.Progress)%" }
             Speed = $j.Speed; Status = $j.Status
@@ -3449,6 +3568,7 @@ function Save-SettingsFromUI {
     $script:cfg.ProxySwitchStep = if ($st -gt 0) { $st } else { 3.0 }
     $script:cfg.BgProxySearch = [bool](Get-Ctl "SetBgProxySearch").IsChecked
     $script:cfg.AutoMihomoLifecycle = [bool](Get-Ctl "SetAutoMihomo").IsChecked
+    $script:cfg.SkipMihomoOnVpn = [bool](Get-Ctl "SetSkipMihomoOnVpn").IsChecked
     $cm = [string](Get-Ctl "SetCookieMode").SelectedItem.Tag
     $cv = (Get-Ctl "SetCookieVal").Text.Trim()
     $script:cfg.CookieMode = $cm
@@ -3569,6 +3689,7 @@ function Create-JobObject([string]$url, [string]$title, [bool]$staged) {
         CustomArgs = (Get-Ctl "TxtTaskArgs").Text.Trim()
         RawTitle = ""; Channel = ""; Uploader = ""; UploadDate = ""; VideoId = ""; Playlist = ""
         ThumbUrl = ""; ThumbPath = ""; ThumbSource = $null; MetaLoaded = $false
+        MediaInfo = ""; ConvertInfo = ""
     }
     [void]$script:jobs.Add($job)
     return @{ Job = $job; Profile = $prof }
@@ -4054,7 +4175,7 @@ function Start-TvRepair([string]$mode) {
         $ws = New-Object -ComObject WScript.Shell
         $sc = $ws.CreateShortcut($lnkPath)
         $sc.TargetPath = $env:SELF; $sc.WorkingDirectory = $script:scriptDir
-        $sc.WindowStyle = 7; $sc.Description = "Качаем 2.11 (Windows)"
+        $sc.WindowStyle = 7; $sc.Description = "Качаем 2.13 (Windows)"
         if ($script:appIconPath -and (Test-Path -LiteralPath $script:appIconPath)) {
             $sc.IconLocation = "$($script:appIconPath),0"
         }
@@ -4093,10 +4214,19 @@ $timer.Add_Tick({
         $runningNow = @($script:jobs | Where-Object { $_.Status -eq "running" }).Count
         $pendingAll = @($script:jobs | Where-Object { $_.Status -eq "pending" })
         if ($script:cfg.ProxyMode -eq "mihomo_sub" -and $script:cfg.SubUrl -and ($script:cfg.AutoMihomoLifecycle -ne $false)) {
-            if (($runningNow -gt 0 -or $pendingAll.Count -gt 0) -and (-not $script:mihomoSession)) {
+            $vpnSkipNow = ($script:cfg.SkipMihomoOnVpn -ne $false) -and (Test-SystemVpnActive)
+            if ($vpnSkipNow) {
+                if ($script:mihomoAutoStarted -and $script:mihomoSession) {
+                    Stop-MihomoEngine
+                    $script:mihomoAutoStarted = $false
+                }
+                $script:sync.MihomoStatus = "Системный VPN активен — Mihomo пропущен"
+            } elseif (($runningNow -gt 0 -or $pendingAll.Count -gt 0) -and (-not $script:mihomoSession)) {
                 Start-MihomoEngine $script:cfg.SubUrl $script:cfg.ProxySwitchStep ([bool]$script:cfg.BgProxySearch)
-                $script:mihomoAutoStarted = $true
-                Set-Toast "Mihomo автоматически запущен для очереди загрузок"
+                if ($script:mihomoSession) {
+                    $script:mihomoAutoStarted = $true
+                    Set-Toast "Mihomo автоматически запущен для очереди загрузок"
+                }
             } elseif ($runningNow -eq 0 -and $pendingAll.Count -eq 0 -and $script:mihomoAutoStarted -and $script:mihomoSession) {
                 Stop-MihomoEngine
                 $script:mihomoAutoStarted = $false

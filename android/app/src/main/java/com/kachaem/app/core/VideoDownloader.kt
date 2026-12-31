@@ -25,7 +25,8 @@ data class ProbeResult(
     val uploader: String = "",
     val uploadDate: String = "",
     val playlistTitle: String = "",
-    val videoId: String = ""
+    val videoId: String = "",
+    val mediaInfo: String = ""
 )
 
 object VideoDownloader {
@@ -202,7 +203,8 @@ object VideoDownloader {
         settings: AppSettings,
         url: String,
         client: String,
-        fastFailover: Boolean = false
+        fastFailover: Boolean = false,
+        context: Context? = null
     ) {
         req.addOption("--force-ipv4")
         req.addOption("--geo-bypass")
@@ -210,8 +212,8 @@ object VideoDownloader {
         req.addOption("--retries", if (fastFailover) "1" else "2")
         req.addOption("--extractor-retries", if (fastFailover) "0" else "1")
         req.addOption("--fragment-retries", "3")
-        // Omit --proxy completely when blank/null; passing an empty string breaks argv in yt-dlp.
-        val proxy = MihomoManager.activeProxyUrl(settings)
+        // Omit --proxy completely when blank/null or bypassed for active system VPN.
+        val proxy = MihomoManager.activeProxyUrl(settings, context)
         if (!proxy.isNullOrBlank()) {
             req.addOption("--proxy", proxy)
         }
@@ -243,7 +245,7 @@ object VideoDownloader {
 
         val isYt = isYouTubeUrl(url)
         val clients = if (isYt) buildOrderedClients(settings.preferredClient) else listOf("")
-        val canCycleMihomo = settings.proxyMode == "mihomo_sub" && MihomoManager.activeProxyUrl(settings) != null
+        val canCycleMihomo = settings.proxyMode == "mihomo_sub" && MihomoManager.activeProxyUrl(settings, context) != null
         val maxNodeAttempts = if (canCycleMihomo) MihomoManager.maxFailoverAttempts() else 1
         var lastErrorRaw = ""
         var triedNodes = 0
@@ -261,7 +263,7 @@ object VideoDownloader {
                 val req = YoutubeDLRequest(url).apply {
                     addOption("--dump-single-json")
                     addOption("--no-playlist")
-                    applyNetworkAndClientFlags(this, settings, url, client, fastFailover = canCycleMihomo || clients.size > 1)
+                    applyNetworkAndClientFlags(this, settings, url, client, fastFailover = canCycleMihomo || clients.size > 1, context = context)
                 }
 
                 val resp = try {
@@ -306,12 +308,24 @@ object VideoDownloader {
                 }
 
                 val rawTitle = json.optString("title", url).ifBlank { url }
-                val title = if (settings.cleanTitle) TitleCleaner.cleanTitle(rawTitle, forFileName = false) else rawTitle
+                val directStem = TitleCleaner.extractDirectFileName(url)
+                val effectiveRawTitle = if (directStem.isNotBlank() && (rawTitle.isBlank() || rawTitle.startsWith("http", true) || rawTitle == json.optString("id", ""))) {
+                    directStem
+                } else rawTitle
+                val title = if (settings.cleanTitle && directStem.isBlank()) TitleCleaner.cleanTitle(effectiveRawTitle, forFileName = false) else effectiveRawTitle
                 val channel = json.optString("channel", "").ifBlank { json.optString("uploader", "") }
                 val uploader = json.optString("uploader", "").ifBlank { channel }
                 val uploadDate = json.optString("upload_date", "").ifBlank { json.optString("release_date", "") }
                 val playlistTitle = json.optString("playlist_title", "")
                 val videoId = json.optString("id", "")
+                val topMediaInfo = formatMediaInfoFromJson(
+                    height = json.optInt("height", 0),
+                    fps = json.optInt("fps", 0),
+                    vcodec = json.optString("vcodec", ""),
+                    vbr = json.optDouble("vbr", json.optDouble("tbr", 0.0)),
+                    acodec = json.optString("acodec", ""),
+                    abr = json.optDouble("abr", 0.0)
+                )
                 var thumb = json.optString("thumbnail", "")
                 if (thumb.isBlank()) {
                     val thumbs = json.optJSONArray("thumbnails")
@@ -328,9 +342,16 @@ object VideoDownloader {
                     uploader = uploader,
                     uploadDate = uploadDate,
                     playlistTitle = playlistTitle,
-                    videoId = videoId
+                    videoId = videoId,
+                    mediaInfo = topMediaInfo
                 )
                 val out = mutableListOf<StreamOption>()
+                var bestVideoH = 0
+                var bestVideoFps = 0
+                var bestVCodec = ""
+                var bestVbr = 0.0
+                var bestACodec = ""
+                var bestAbr = 0.0
                 for (i in formats.length() - 1 downTo 0) {
                     val f = formats.getJSONObject(i)
                     val id = f.optString("format_id", "")
@@ -339,14 +360,29 @@ object VideoDownloader {
                     val fps = f.optInt("fps", 0)
                     val vc = f.optString("vcodec", "none")
                     val ac = f.optString("acodec", "none")
+                    val vbr = f.optDouble("vbr", f.optDouble("tbr", 0.0))
+                    val abr = f.optDouble("abr", 0.0)
                     val bytes = f.optLong("filesize", f.optLong("filesize_approx", 0L))
                     val mb = bytes / (1024.0 * 1024.0)
                     if (id.isBlank() || (vc == "none" && ac == "none")) continue
+                    if (vc != "none" && (h > bestVideoH || (h == bestVideoH && fps > bestVideoFps))) {
+                        bestVideoH = h
+                        bestVideoFps = fps
+                        bestVCodec = vc
+                        bestVbr = vbr
+                    }
+                    if (ac != "none" && abr > bestAbr) {
+                        bestACodec = ac
+                        bestAbr = abr
+                    }
                     val res = if (h > 0) "${h}p" else "Аудио"
                     val codecShort = if (h > 0) vc.substringBefore('.').take(6) else ac.substringBefore('.').take(6)
                     val label = "$res${if (fps > 0) " ${fps}fps" else ""} · $ext ($codecShort) · ${if (mb > 0.1) String.format("%.1f МБ", mb) else "—"}"
                     out.add(StreamOption(id, label, res, fps, vc, ac, ext, mb))
                     if (out.size >= 40) break
+                }
+                val resolvedMediaInfo = topMediaInfo.ifBlank {
+                    formatMediaInfoFromJson(bestVideoH, bestVideoFps, bestVCodec, bestVbr, bestACodec, bestAbr)
                 }
                 return@withContext ProbeResult(
                     title = title,
@@ -357,13 +393,91 @@ object VideoDownloader {
                     uploader = uploader,
                     uploadDate = uploadDate,
                     playlistTitle = playlistTitle,
-                    videoId = videoId
+                    videoId = videoId,
+                    mediaInfo = resolvedMediaInfo
                 )
             }
         }
 
         val prefix = if (canCycleMihomo && triedNodes > 1) "Перебрано $triedNodes серв. Mihomo. " else ""
         ProbeResult(url, emptyList(), prefix + friendlyError(lastErrorRaw.ifBlank { "Не удалось прочитать потоки видео." }))
+    }
+
+    private fun shortCodecName(raw: String): String {
+        val c = raw.trim().lowercase()
+        if (c.isBlank() || c == "none" || c == "unknown") return ""
+        return when {
+            c.startsWith("av01") || c.startsWith("av1") -> "AV1"
+            c.startsWith("vp09") || c.startsWith("vp9") -> "VP9"
+            c.startsWith("vp08") || c.startsWith("vp8") -> "VP8"
+            c.startsWith("avc1") || c.startsWith("h264") -> "H.264"
+            c.startsWith("hev1") || c.startsWith("hvc1") || c.startsWith("hevc") || c.startsWith("h265") -> "H.265"
+            c.startsWith("mp4a") || c == "aac" -> "AAC"
+            c.startsWith("opus") -> "Opus"
+            c.startsWith("ec-3") || c.startsWith("eac3") -> "EAC3"
+            c.startsWith("ac-3") || c.startsWith("ac3") -> "AC3"
+            c.startsWith("mp3") || c.startsWith("libmp3") -> "MP3"
+            c.startsWith("vorbis") -> "Vorbis"
+            else -> raw.substringBefore('.').uppercase().take(8)
+        }
+    }
+
+    private fun formatBitrate(kbps: Double): String {
+        if (kbps <= 1.0 || kbps.isNaN() || kbps.isInfinite()) return ""
+        return if (kbps >= 1000.0) String.format("%.1f Мбит/с", kbps / 1000.0) else "${kbps.toInt()} кбит/с"
+    }
+
+    fun formatMediaInfoFromJson(
+        height: Int,
+        fps: Int,
+        vcodec: String,
+        vbr: Double,
+        acodec: String,
+        abr: Double
+    ): String {
+        val parts = mutableListOf<String>()
+        if (height > 0) parts.add("${height}p")
+        if (fps > 0) parts.add("${fps}fps")
+        val vc = shortCodecName(vcodec)
+        val vb = formatBitrate(vbr)
+        if (vc.isNotBlank() && vb.isNotBlank()) parts.add("$vc $vb")
+        else if (vc.isNotBlank()) parts.add(vc)
+        else if (vb.isNotBlank()) parts.add(vb)
+        val ac = shortCodecName(acodec)
+        val ab = formatBitrate(abr)
+        if (ac.isNotBlank() && ab.isNotBlank()) parts.add("$ac $ab")
+        else if (ac.isNotBlank()) parts.add(ac)
+        else if (ab.isNotBlank()) parts.add(ab)
+        return parts.joinToString(" · ")
+    }
+
+    fun buildConvertInfo(task: DownloadTask, profile: ProfileItem): String {
+        val cont = task.container.ifBlank { profile.container }.uppercase()
+        if (profile.audioOnly) {
+            val fmt = when {
+                task.audioCodec != AudioCodec.AUTO.id -> task.audioCodec.uppercase()
+                profile.audioFormat.isNotBlank() -> profile.audioFormat.uppercase()
+                else -> "MP3"
+            }
+            val br = if (task.audioBitrate > 0) task.audioBitrate else profile.audioBitrate
+            return if (br > 0) "Конвертация → аудио $fmt ${br} кбит/с" else "Конвертация → аудио $fmt"
+        }
+        val mode = VideoMode.fromId(task.videoMode)
+        val aCodec = AudioCodec.fromId(task.audioCodec.ifBlank { profile.audioCodec })
+        val effAudioBr = if (task.audioBitrate > 0) task.audioBitrate else profile.audioBitrate
+        val shouldReencodeVideo = mode == VideoMode.REENCODE_VIDEO || profile.convertPolicy == "always"
+        val resPart = if (profile.targetHeight > 0) "${profile.targetHeight}p" else "исх."
+        val fpsPart = if (profile.maxFps > 0) " ${profile.maxFps}fps" else ""
+        val brPart = if (profile.maxBitrateKbps > 0) " ≤${profile.maxBitrateKbps}к" else ""
+        val aPart = if (aCodec != AudioCodec.AUTO) {
+            " · ${aCodec.name}${if (effAudioBr > 0) " ${effAudioBr}к" else ""}"
+        } else ""
+        return when {
+            shouldReencodeVideo -> "Конвертация → $cont H.264 $resPart$fpsPart$brPart$aPart"
+            mode == VideoMode.COPY_VIDEO_REENCODE_AUDIO || aCodec != AudioCodec.AUTO -> "Видео копия → $cont$aPart"
+            profile.convertPolicy == "if_needed" && profile.requireH264 -> "Если нужно → $cont H.264 $resPart$fpsPart"
+            else -> "Без конвертации (копия) · $cont"
+        }
     }
 
     suspend fun download(
@@ -373,7 +487,7 @@ object VideoDownloader {
         settings: AppSettings,
         onProgress: (progress: Int, speedText: String, stage: String) -> Unit,
         onClientLearned: ((String) -> Unit)? = null,
-        onMetadata: ((title: String, thumbnailUrl: String, channel: String, uploader: String, uploadDate: String, videoId: String, playlistTitle: String) -> Unit)? = null
+        onMetadata: ((title: String, thumbnailUrl: String, channel: String, uploader: String, uploadDate: String, videoId: String, playlistTitle: String, mediaInfo: String, convertInfo: String) -> Unit)? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val stageDir = File(MediaStorePublisher.getStagingDir(context), task.id)
         try {
@@ -388,9 +502,19 @@ object VideoDownloader {
             var metaDate = task.uploadDate
             var metaVideoId = task.videoId
             var metaPlaylist = task.playlistTitle
+            var metaMediaInfo = task.mediaInfo
+            val metaConvertInfo = buildConvertInfo(task, profile)
 
-            // In auto-start mode (or retry before metadata was fetched), grab preview + channel + date first
-            if (metaThumb.isBlank() || metaChannel.isBlank() || metaDate.isBlank() || metaTitle.startsWith("http", true)) {
+            val directStem = TitleCleaner.extractDirectFileName(task.source)
+            if (directStem.isNotBlank() && (metaTitle.isBlank() || metaTitle.startsWith("http", true))) {
+                metaTitle = directStem
+            }
+
+            // Immediately push conversion info so the card displays it right away
+            onMetadata?.invoke(metaTitle, metaThumb, metaChannel, metaUploader, metaDate, metaVideoId, metaPlaylist, metaMediaInfo, metaConvertInfo)
+
+            // In auto-start mode (or retry before metadata was fetched), grab preview + channel + date + stream info first
+            if (metaMediaInfo.isBlank() || (directStem.isBlank() && (metaThumb.isBlank() || metaChannel.isBlank() || metaDate.isBlank() || metaTitle.startsWith("http", true)))) {
                 onProgress(0, "", "Получение информации и превью...")
                 val probe = probeUrl(
                     context = context,
@@ -400,14 +524,17 @@ object VideoDownloader {
                     onClientLearned = onClientLearned
                 )
                 if (probe.errorMessage == null) {
-                    if (probe.title.isNotBlank()) metaTitle = probe.title
+                    if (probe.title.isNotBlank() && (directStem.isBlank() || !probe.title.startsWith("http", true))) {
+                        metaTitle = probe.title
+                    }
                     if (probe.thumbnailUrl.isNotBlank()) metaThumb = probe.thumbnailUrl
                     if (probe.channel.isNotBlank()) metaChannel = probe.channel
                     if (probe.uploader.isNotBlank()) metaUploader = probe.uploader
                     if (probe.uploadDate.isNotBlank()) metaDate = probe.uploadDate
                     if (probe.videoId.isNotBlank()) metaVideoId = probe.videoId
                     if (probe.playlistTitle.isNotBlank()) metaPlaylist = probe.playlistTitle
-                    onMetadata?.invoke(metaTitle, metaThumb, metaChannel, metaUploader, metaDate, metaVideoId, metaPlaylist)
+                    if (probe.mediaInfo.isNotBlank()) metaMediaInfo = probe.mediaInfo
+                    onMetadata?.invoke(metaTitle, metaThumb, metaChannel, metaUploader, metaDate, metaVideoId, metaPlaylist, metaMediaInfo, metaConvertInfo)
                 }
             }
 
@@ -416,7 +543,7 @@ object VideoDownloader {
                 subfolderTemplate = settings.subfolderTemplate,
                 filenameTemplate = settings.filenameTemplate,
                 cleanTitleFlag = settings.cleanTitle,
-                rawTitle = metaTitle.ifBlank { task.source },
+                rawTitle = metaTitle.ifBlank { directStem.ifBlank { task.source } },
                 channel = metaChannel,
                 uploader = metaUploader,
                 uploadDate = metaDate,
@@ -424,7 +551,7 @@ object VideoDownloader {
                 videoId = metaVideoId,
                 resolution = resolvedRes
             )
-            val safeStageName = if (metaTitle.startsWith("http", true) || metaTitle.isBlank()) {
+            val safeStageName = if ((metaTitle.startsWith("http", true) || metaTitle.isBlank()) && directStem.isBlank()) {
                 "%(title).120s"
             } else {
                 resolvedOut.baseName.replace("%", "")
@@ -432,7 +559,7 @@ object VideoDownloader {
 
             val isYt = isYouTubeUrl(task.source)
             val clients = if (isYt) buildOrderedClients(settings.preferredClient) else listOf("")
-            val canCycleMihomo = settings.proxyMode == "mihomo_sub" && MihomoManager.activeProxyUrl(settings) != null
+            val canCycleMihomo = settings.proxyMode == "mihomo_sub" && MihomoManager.activeProxyUrl(settings, context) != null
             val maxNodeAttempts = if (canCycleMihomo) MihomoManager.maxFailoverAttempts() else 1
             var lastEx: Exception? = null
             var didAutoUpdate = false
@@ -450,7 +577,7 @@ object VideoDownloader {
                         addOption("--no-playlist")
                         addOption("-N", settings.fragments.toString())
                         addOption("-o", "${stageDir.absolutePath}/$safeStageName.%(ext)s")
-                        applyNetworkAndClientFlags(this, settings, task.source, client, fastFailover = false)
+                        applyNetworkAndClientFlags(this, settings, task.source, client, fastFailover = false, context = context)
 
                         if (profile.audioOnly) {
                             val fmt = when {

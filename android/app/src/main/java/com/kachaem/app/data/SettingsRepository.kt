@@ -62,6 +62,7 @@ class SettingsRepository(private val context: Context) {
                 proxySwitchStep = j.optDouble("ProxySwitchStep", 3.0).coerceAtLeast(0.5),
                 bgProxySearch = j.optBoolean("BgProxySearch", true),
                 autoMihomoLifecycle = j.optBoolean("AutoMihomoLifecycle", true),
+                skipMihomoOnVpn = j.optBoolean("SkipMihomoOnVpn", true),
                 cookieMode = if (proxyMode == "mihomo_sub") "none" else j.optString("CookieMode", "none"),
                 appIconId = j.optString("AppIconId", "compass_k"),
                 embedSubs = j.optBoolean("EmbedSubs", false),
@@ -122,6 +123,7 @@ class SettingsRepository(private val context: Context) {
             put("ProxySwitchStep", s.proxySwitchStep)
             put("BgProxySearch", s.bgProxySearch)
             put("AutoMihomoLifecycle", s.autoMihomoLifecycle)
+            put("SkipMihomoOnVpn", s.skipMihomoOnVpn)
             put("CookieMode", safeCookie)
             put("AppIconId", s.appIconId)
             put("EmbedSubs", s.embedSubs)
@@ -196,6 +198,8 @@ class SettingsRepository(private val context: Context) {
                         stageText = j.optString("stageText", restoredStatus.label),
                         errorText = j.optString("errorText", ""),
                         savedPath = j.optString("savedPath", ""),
+                        mediaInfo = j.optString("mediaInfo", ""),
+                        convertInfo = j.optString("convertInfo", ""),
                         peers = j.optInt("peers", 0),
                         createdAt = j.optLong("createdAt", System.currentTimeMillis())
                     )
@@ -234,6 +238,8 @@ class SettingsRepository(private val context: Context) {
                 put("stageText", t.stageText)
                 put("errorText", t.errorText)
                 put("savedPath", t.savedPath)
+                put("mediaInfo", t.mediaInfo)
+                put("convertInfo", t.convertInfo)
                 put("peers", t.peers)
                 put("createdAt", t.createdAt)
             })

@@ -1,5 +1,5 @@
 @echo off
-title Kachaem CLI v3.37
+title Kachaem CLI v3.39
 set "SELF=%~f0"
 set "ERR_LOG=%~dp0youtube_tv_downloader_error.log"
 set "TMP_PS1=%TEMP%\yt_tv_dl_%RANDOM%%RANDOM%.ps1"
@@ -32,9 +32,9 @@ exit /b %RC%
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$Host.UI.RawUI.WindowTitle = "Качаем CLI v3.37 — Профили, аудио, потоки, именование, Mihomo"
+$Host.UI.RawUI.WindowTitle = "Качаем CLI v3.39 — Профили, аудио, потоки, именование, Mihomo"
 
-$scriptVersion = "v3.37"
+$scriptVersion = "v3.39"
 $script:mihomoSession = $null
 $scriptDir     = Split-Path -Parent $env:SELF
 $toolsDir      = Join-Path $scriptDir "tools"
@@ -1489,6 +1489,11 @@ function Load-Settings {
         } else {
             $true
         }
+        $skipMihomoOnVpn = if ($obj.PSObject.Properties['SkipMihomoOnVpn']) {
+            [bool]$obj.SkipMihomoOnVpn
+        } else {
+            $true
+        }
         $loopMode = if ($obj.PSObject.Properties['LoopMode'] -and $obj.LoopMode) {
             [string]$obj.LoopMode
         } else {
@@ -1569,6 +1574,7 @@ function Load-Settings {
             EmbedMetadata     = [bool]$embedMetadata
             CustomArgs        = [string]$customArgs
             AutoMihomoLifecycle = [bool]$autoMihomo
+            SkipMihomoOnVpn   = [bool]$skipMihomoOnVpn
             LinkActionMode    = [string]$linkActionMode
             SubfolderTemplate = [string]$subTpl
             FilenameTemplate  = [string]$fileTpl
@@ -2561,10 +2567,24 @@ function Expand-NamingTemplate([string]$tpl, [hashtable]$tokens) {
     return $res
 }
 
+function Extract-DirectFileName([string]$rawUrl) {
+    if (-not $rawUrl -or ($rawUrl -notmatch '^https?://')) { return "" }
+    try {
+        $u = [System.Uri]$rawUrl
+        $path = [System.Uri]::UnescapeDataString($u.AbsolutePath)
+        $seg = [System.IO.Path]::GetFileName($path)
+        if ($seg -and ($seg -match '\.(mp4|mkv|webm|avi|mov|m4v|flv|ts|m3u8|mp3|m4a|opus|ogg|wav|flac)$')) {
+            return ([regex]::Replace([System.IO.Path]::GetFileNameWithoutExtension($seg), '[\\/:*?"<>|]', ' ')).Trim(' ', '.', '-')
+        }
+    } catch {}
+    return ""
+}
+
 function Resolve-NamingOutputPath([string]$baseOutDir, $cfg, [hashtable]$meta) {
     $cleanOn = ($cfg.CleanTitle -ne $false)
     $rawTitle = [string]$meta.Title
-    $titleForName = if ($cleanOn) { Clean-VideoTitle $rawTitle $true } else { Get-SafeFileName $rawTitle }
+    $directStem = Extract-DirectFileName $rawTitle
+    $titleForName = if ($directStem) { $directStem } elseif ($cleanOn) { Clean-VideoTitle $rawTitle $true } else { Get-SafeFileName $rawTitle }
     if (-not $titleForName) { $titleForName = "video" }
     $dateStr = Format-UploadDateStr ([string]$meta.UploadDate)
     $yearStr = if ($dateStr.Length -ge 4) { $dateStr.Substring(0, 4) } else { "" }
@@ -2593,6 +2613,8 @@ function Resolve-NamingOutputPath([string]$baseOutDir, $cfg, [hashtable]$meta) {
     }
     $fileTpl = if ($cfg.PSObject.Properties['FilenameTemplate'] -and $cfg.FilenameTemplate) { [string]$cfg.FilenameTemplate } else { "{date} - {title}" }
     $fileBase = Expand-NamingTemplate $fileTpl $tokens
+    $fileBase = [regex]::Replace($fileBase, '^\s*[-_.\u2013\u2014]+\s*|\s*[-_.\u2013\u2014]+\s*$', '')
+    $fileBase = [regex]::Replace($fileBase, '\s+-\s+-\s+', ' - ')
     $fileBase = [regex]::Replace($fileBase, '[\\/:*?"<>|]', ' ')
     $fileBase = [regex]::Replace($fileBase, '\s+', ' ').Trim(' ', '.', '-')
     if (-not $fileBase) { $fileBase = $titleForName }
@@ -4803,21 +4825,40 @@ $effectiveProxy  = $cfg.ProxyUrl
 $allowCookies    = ($cfg.ProxyMode -ne "mihomo_sub" -and $cfg.CookieMode -ne "none")
 
 # 2b. Автозапуск Mihomo с подпиской и фоновым поиском быстрого узла (выключится сам в finally)
+function Test-SystemVpnActive {
+    try {
+        $vpnPattern = '(?i)(wintun|wireguard|openvpn|\btap\b|\btun\d*|\bvpn\b|amnezia|nekobox|v2ray|xray|sing-box|proton|mullvad|nordlynx|tailscale|zerotier|happ|clash|sstp|l2tp|ikev2|\bppp\b)'
+        foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($ni.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+            if ($ni.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
+            if ("$($ni.Name) $($ni.Description)" -match $vpnPattern) { return $true }
+        }
+    } catch {}
+    return $false
+}
+
 $autoMihomoEnabled = $true
 if ($cfg.PSObject.Properties['AutoMihomoLifecycle']) { $autoMihomoEnabled = [bool]$cfg.AutoMihomoLifecycle }
+$skipMihomoVpn = $true
+if ($cfg.PSObject.Properties['SkipMihomoOnVpn']) { $skipMihomoVpn = [bool]$cfg.SkipMihomoOnVpn }
 if ($cfg.ProxyMode -eq "mihomo_sub" -and $cfg.SubUrl -and $autoMihomoEnabled) {
-    $allowCookies = $false
-    Write-Host "`n=====================================================" -ForegroundColor DarkCyan
-    $bgFlag = ($cfg.BgProxySearch -ne $false)
-    $bgTxt = if ($bgFlag) { "фон: ВКЛ" } else { "фон: ВЫКЛ" }
-    Write-Info "Автозапуск Mihomo из подписки (шаг: +$($cfg.ProxySwitchStep) МБ/с, $bgTxt; автоостановка после скачивания)..."
-    Write-Warn "  [Безопасность] Перебор серверов из подписки — cookies ПРИНУДИТЕЛЬНО отключены."
-    $script:mihomoSession = Start-MihomoAutoProxy $cfg.SubUrl $cfg.ProxySwitchStep $bgFlag
-    if ($script:mihomoSession) {
-        $effectiveProxy = $script:mihomoSession.ProxyUrl
-    } else {
-        Write-Warn "  Автоподбор не запустился — продолжаю без прокси (и без cookies)."
+    if ($skipMihomoVpn -and (Test-SystemVpnActive)) {
+        Write-Info "Обнаружен активный системный VPN — Mihomo пропущен автоматически (работа без двойного туннеля)."
         $effectiveProxy = ""
+    } else {
+        $allowCookies = $false
+        Write-Host "`n=====================================================" -ForegroundColor DarkCyan
+        $bgFlag = ($cfg.BgProxySearch -ne $false)
+        $bgTxt = if ($bgFlag) { "фон: ВКЛ" } else { "фон: ВЫКЛ" }
+        Write-Info "Автозапуск Mihomo из подписки (шаг: +$($cfg.ProxySwitchStep) МБ/с, $bgTxt; автоостановка после скачивания)..."
+        Write-Warn "  [Безопасность] Перебор серверов из подписки — cookies ПРИНУДИТЕЛЬНО отключены."
+        $script:mihomoSession = Start-MihomoAutoProxy $cfg.SubUrl $cfg.ProxySwitchStep $bgFlag
+        if ($script:mihomoSession) {
+            $effectiveProxy = $script:mihomoSession.ProxyUrl
+        } else {
+            Write-Warn "  Автоподбор не запустился — продолжаю без прокси (и без cookies)."
+            $effectiveProxy = ""
+        }
     }
 }
 
@@ -5763,7 +5804,7 @@ foreach ($url in $urls) {
     }
 
     $namedPath = Resolve-NamingOutputPath $jobOutDir $cfg @{
-        Title      = $rawTitle
+        Title      = if ($rawTitle) { $rawTitle } else { $url }
         Channel    = $vidChannel
         Uploader   = $vidUploader
         UploadDate = $vidUploadDate
@@ -5776,6 +5817,9 @@ foreach ($url in $urls) {
     if (-not (Test-Path -LiteralPath $finalJobOutDir)) {
         try { New-Item -ItemType Directory -Path $finalJobOutDir -Force | Out-Null } catch { $finalJobOutDir = $jobOutDir }
     }
+    $convLabel = if ($needsConvert) { "Конвертация → ${convertH}p 30fps H.264 AAC ($jobOutCont)" } else { "Без конвертации (копия) · $jobOutCont" }
+    Write-Host "  Поток:     $nativeDesc" -ForegroundColor Cyan
+    Write-Host "  Обработка: $convLabel" -ForegroundColor $(if ($needsConvert) { "Yellow" } else { "Green" })
     Write-Host "  Файл:      $($finalJobOutDir.Replace($outDir,'').TrimStart('\','/'))\$($namedPath.BaseName).$jobOutCont" -ForegroundColor DarkGray
 
     $jobs.Add([PSCustomObject]@{

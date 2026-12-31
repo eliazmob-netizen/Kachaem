@@ -1,10 +1,10 @@
 package com.kachaem.app.data
 
 object AppVersions {
-    const val PLATFORM_VERSION = "2026.10"
-    const val ANDROID_VERSION = "1.9"
-    const val WINDOWS_VERSION = "2.11"
-    const val CLI_VERSION = "v3.37"
+    const val PLATFORM_VERSION = "2026.12"
+    const val ANDROID_VERSION = "1.11"
+    const val WINDOWS_VERSION = "2.13"
+    const val CLI_VERSION = "v3.39"
 }
 
 enum class AudioCodec(val id: String, val label: String) {
@@ -163,6 +163,7 @@ data class AppSettings(
     val proxySwitchStep: Double = 3.0,
     val bgProxySearch: Boolean = true,
     val autoMihomoLifecycle: Boolean = true,
+    val skipMihomoOnVpn: Boolean = true,
     val cookieMode: String = "none", // none, file
     val appIconId: String = "compass_k",
     val embedSubs: Boolean = false,
@@ -218,6 +219,8 @@ data class DownloadTask(
     val stageText: String = "Ожидание",
     val errorText: String = "",
     val savedPath: String = "",
+    val mediaInfo: String = "",
+    val convertInfo: String = "",
     val peers: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 )

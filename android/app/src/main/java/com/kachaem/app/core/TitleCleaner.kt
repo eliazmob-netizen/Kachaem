@@ -1,8 +1,7 @@
 package com.kachaem.app.core
 
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.net.URI
+import java.net.URLDecoder
 
 data class ResolvedOutputPath(
     val subfolder: String,
@@ -21,7 +20,23 @@ object TitleCleaner {
     private val MULTI_DASH_REGEX = Regex("""(?:\s*[-–—]\s*){2,}""")
     private val MULTI_PUNCT_REGEX = Regex("""([,!?;:])\s*\1+""")
     private val FILE_FORBIDDEN_REGEX = Regex("""[\\/*?"<>|]""")
+    private val DIRECT_MEDIA_EXT_REGEX = Regex("""\.(mp4|mkv|webm|avi|mov|m4v|flv|ts|m3u8|mp3|m4a|opus|ogg|wav|flac)$""", RegexOption.IGNORE_CASE)
     private val EDGE_TRIM_CHARS = charArrayOf(' ', '.', '-', '–', '—', '_', ',', ';', ':')
+
+    fun extractDirectFileName(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) return ""
+        return runCatching {
+            val path = URI(trimmed).rawPath ?: return ""
+            val decoded = runCatching { URLDecoder.decode(path, "UTF-8") }.getOrDefault(path)
+            val seg = decoded.substringAfterLast('/').trim()
+            if (seg.isNotBlank() && DIRECT_MEDIA_EXT_REGEX.containsMatchIn(seg)) {
+                seg.replace(DIRECT_MEDIA_EXT_REGEX, "")
+                    .replace(FILE_FORBIDDEN_REGEX, " ")
+                    .trim(*EDGE_TRIM_CHARS)
+            } else ""
+        }.getOrDefault("")
+    }
 
     fun cleanTitle(raw: String, forFileName: Boolean = false): String {
         if (raw.isBlank()) return ""
@@ -90,16 +105,16 @@ object TitleCleaner {
         videoId: String = "",
         resolution: String = ""
     ): ResolvedOutputPath {
-        val dateStr = formatUploadDate(uploadDate).ifBlank {
-            SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
-        }
+        // Do NOT fabricate today's date when upload_date is absent (e.g. direct links like .../2ynom.mp4)
+        val dateStr = formatUploadDate(uploadDate)
         val yearStr = if (dateStr.length >= 4) dateStr.substring(0, 4) else ""
         val effChannel = channel.ifBlank { uploader }
         val effUploader = uploader.ifBlank { channel }
-        val titleStr = if (cleanTitleFlag) {
-            cleanTitle(rawTitle, forFileName = true)
-        } else {
-            FILE_FORBIDDEN_REGEX.replace(rawTitle.replace(":", " -"), " ")
+        val directFallback = extractDirectFileName(rawTitle)
+        val titleStr = when {
+            directFallback.isNotBlank() -> directFallback
+            cleanTitleFlag -> cleanTitle(rawTitle, forFileName = true)
+            else -> FILE_FORBIDDEN_REGEX.replace(rawTitle.replace(":", " -"), " ")
                 .replace(MULTI_SPACE_REGEX, " ")
                 .trim(*EDGE_TRIM_CHARS)
                 .ifBlank { "video" }
